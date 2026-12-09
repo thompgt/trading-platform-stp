@@ -137,7 +137,7 @@ flowchart TB
 
     subgraph API["Backend — Node.js / Express 5"]
         direction LR
-        Routes["/api/data · /api/simulation<br/>/api/analytics · /api/strategy<br/>/api/copilot · /api/settlement<br/>/api/orders · /api/metrics"]
+        Routes["/api/data · /api/simulation<br/>/api/analytics · /api/strategy<br/>/api/copilot · /api/settlement<br/>/api/orders · /api/ops<br/>/api/events · /api/metrics"]
     end
 
     subgraph Rules["Deterministic agents — reproducible, no model"]
@@ -306,6 +306,7 @@ trading-platform-stp/
 │     │  ├─ analytics.js          GET /signals (bounded lookback, memoized) · GET /indicators/:symbol
 │     │  ├─ strategy.js           POST /generate            (Groq)
 │     │  ├─ copilot.js            POST /ask                 (Groq)
+│     │  ├─ ops.js                breaks: report · list · maker-checker decision
 │     │  ├─ settlement.js         POST /run (server-minted runId) · GET /runs
 │     │  │                        GET/DELETE /:runId[/ledger|/breaks|/report.pdf]
 │     │  └─ metrics.js            GET /metrics (Prom text) · GET /api/metrics/summary (JSON)
@@ -314,6 +315,9 @@ trading-platform-stp/
 │     │  ├─ llmJson.js            JSON-mode call + zod validation + retry + LlmValidationError
 │     │  ├─ strategyAgent.js      Strategy Generation  (gen-AI, proposal-only)
 │     │  ├─ copilotAgent.js       Research Copilot     (gen-AI, grounded in supplied facts)
+│     │  ├─ copilotTools.js       read-only Postgres tools the copilot calls
+│     │  ├─ opsAgent.js           break diagnosis: runbook match, optional Groq narrative
+│     │  ├─ rag/runbookIndex.js   ops runbooks + keyword ranking
 │     │  ├─ complianceAgent.js    rules detect patterns → Groq drafts triage narrative
 │     │  └─ riskEngine.js         Pre-Trade / Market Risk  (rules only, no model)
 │     ├─ analytics/               indicators.js · signals.js · performance.js
@@ -420,7 +424,15 @@ recomputed over a shorter period than their name claims.
 **9. Assist.** `POST /api/strategy/generate` asks Groq to propose a strategy — validated
 against `StrategySchema`, range-checked, then runnable by handing it to
 `PUT /api/simulation/:id/strategy`. `POST /api/copilot/ask` answers a natural-language question
-using *only* the facts JSON the caller supplies, returning the fact strings it relied on. Both
+using *only* the facts JSON the caller supplies plus the platform records the question names
+(order UUIDs, account ids such as `PAPER-001`), which it reads from Postgres with read-only tools
+(`agents/copilotTools.js`, each inside a `READ ONLY` transaction), returning the fact strings it
+relied on. `POST /api/ops/breaks` records a settlement or reconciliation break and proposes a
+remediation from the matching runbook (`agents/rag/runbookIndex.js`); with a Groq key the model
+writes the diagnosis, without one the runbook is returned as is, labelled `source: "runbook"`.
+`POST /api/ops/breaks/:id/decision` approves or rejects it, and the officer who reported a
+break cannot decide it. Nothing is executed either way, and breaks are held in memory only.
+The Groq calls
 retry on schema failure and raise `LlmValidationError` → HTTP 502 rather than passing
 malformed output downstream. Every Groq call carries an abort signal
 (`LLM_REQUEST_TIMEOUT_MS`) and the retry loop carries an overall deadline (`LLM_DEADLINE_MS`);
@@ -446,7 +458,7 @@ backend disappears). LLM outcomes separate `timeout`, `validation_failed` and `e
   starts without it, logs that the order domain is unavailable, and serves everything else
   normally. It is required in production
 - **A Groq API key** — only for the three gen-AI features (strategy generation, research
-  copilot, compliance triage). Everything else, including the full paper-trading loop, risk
+  copilot, compliance triage, and the AI wording of ops break diagnoses). Everything else, including the full paper-trading loop, risk
   engine, analytics and the entire test suite, runs without one.
 
 ### Backend
@@ -607,7 +619,7 @@ one. Copy the printed value into `backend/.env` and `frontend/.env` to keep it a
 `CORS_ORIGIN` is an explicit allowlist, and a `*` entry is a **boot failure**, not a silently
 dropped one — an operator who believes they opened the API to a domain that is in fact
 rejected is worse off than one whose process refused to start. The two
-Groq-backed routers (`/api/strategy`, `/api/copilot`) are additionally rate-limited to 20
+Groq-backed routers (`/api/strategy`, `/api/copilot`, `/api/ops`) are additionally rate-limited to 20
 requests per key per minute, so a valid key still cannot run up an unbounded bill.
 
 A key embedded in a browser bundle is readable by anyone who loads the page — this closes the

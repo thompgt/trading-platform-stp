@@ -4,13 +4,13 @@ import { LlmValidationError, LlmTimeoutError } from '../agents/llmJson.js'
 import { validate } from '../middleware/validate.js'
 import { copilotAskBody } from '../schemas/requests.js'
 
-export function copilotRouter() {
+export function copilotRouter({ pg = null } = {}) {
   const router = Router()
 
   router.post('/ask', validate(copilotAskBody), async (req, res, next) => {
     const { question, facts } = req.body
     try {
-      const result = await answerCopilotQuery({ question, facts: facts ?? {} })
+      const result = await answerCopilotQuery({ question, facts: facts ?? {}, pg })
       res.json(result)
     } catch (err) {
       if (err instanceof LlmTimeoutError) {
