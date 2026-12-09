@@ -892,8 +892,10 @@ the corresponding backend agent work.
   post-trade concentration, judged at the limit price or the last bar's close) and records
   `NEW → PENDING_RISK → WORKING` or `REJECTED` in `order_events` and the outbox, in one
   transaction. Retries are idempotent (`Idempotency-Key`, or the account's `clientOrderId`).
-  `GET /api/orders`, `/api/orders/:id` and `/api/orders/:id/events` read it back. Working
-  orders are not filled by anything yet. Orders need Postgres and answer 503 without it; a
+  `GET /api/orders`, `/api/orders/:id` and `/api/orders/:id/events` read it back, and
+  `GET /api/events/stream` pushes each lifecycle event as Server-Sent Events, which the Order
+  Blotter page uses to update live (it reads the stream with `fetch`, so it sends the API key
+  like every other call). Working orders are not filled by anything yet. Orders need Postgres and answer 503 without it; a
   fresh install has one account, `PAPER-001`, funded by `PAPER_STARTING_CASH`. The Portfolio
   page still renders `frontend/src/data/mockData.js`. Everything else runs with or without
   `DATABASE_URL` set.
