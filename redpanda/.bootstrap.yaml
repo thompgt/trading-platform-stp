@@ -1,0 +1,5 @@
+# Cluster properties applied when the Redpanda cluster is first created.
+#
+# Redpanda reports anonymous cluster metrics to the vendor by default. Nothing in this stack
+# may call out, so the reporter is off from the first boot.
+enable_metrics_reporter: false

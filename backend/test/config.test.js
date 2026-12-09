@@ -86,4 +86,18 @@ describe('loadConfig', () => {
     expect(load({ TRUST_PROXY: '2' }).trustProxy).toBe(2)
     expect(() => load({ TRUST_PROXY: '-1' })).toThrow(/between/)
   })
+
+  it('keeps events in-process unless the Kafka bus is asked for', () => {
+    expect(load()).toMatchObject({ eventBus: 'memory', kafkaBrokers: [] })
+    expect(load({ EVENT_BUS: 'kafka', KAFKA_BROKERS: 'redpanda:9092, localhost:19092' })).toMatchObject({
+      eventBus: 'kafka',
+      kafkaBrokers: ['redpanda:9092', 'localhost:19092'],
+    })
+  })
+
+  it('refuses a Kafka bus with no brokers, or a broker that is not host:port', () => {
+    expect(() => load({ EVENT_BUS: 'rabbit' })).toThrow(/EVENT_BUS must be memory or kafka/)
+    expect(() => load({ EVENT_BUS: 'kafka' })).toThrow(/KAFKA_BROKERS must list/)
+    expect(() => load({ EVENT_BUS: 'kafka', KAFKA_BROKERS: 'redpanda' })).toThrow(/must be host:port/)
+  })
 })

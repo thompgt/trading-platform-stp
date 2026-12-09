@@ -136,3 +136,29 @@ groups:
             T+0. Check whether they share a counterparty or a security before treating them
             as individual incidents.
           runbook: 'docs/runbook.md#settlementfailsspike'
+
+      - alert: OutboxBacklog
+        expr: stp_outbox_oldest_pending_age_seconds > 60
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Committed events have not reached the event bus for over a minute'
+          description: >-
+            Orders are being written, but the events describing them are not being published,
+            so the live blotter, settlement and every other consumer are behind the database
+            even though every request succeeds. Usually the broker is down or unreachable.
+          runbook: 'docs/runbook.md#outboxbacklog'
+
+      - alert: OutboxEventsFailed
+        expr: stp_outbox_failed_events > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Outbox events exhausted their retries and will not be published'
+          description: >-
+            A FAILED outbox row is an event no consumer will ever see unless someone requeues
+            it. The order it describes is in the database; downstream state is now missing a
+            step for it.
+          runbook: 'docs/runbook.md#outboxeventsfailed'
