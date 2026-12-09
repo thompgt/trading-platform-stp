@@ -71,10 +71,14 @@ logger.info('event bus ready', { type: config.eventBus, outboxRelay: Boolean(rel
 // Installed before the listener exists: a crash during boot should still close the database.
 // Closers run in order: stop the relay first (letting a sweep in flight commit), then the bus
 // it publishes to, then the database both of them read.
+// Set once the app exists; its live-stream subscriptions are released before the bus closes.
+let streamHub = null
+
 const lifecycle = createLifecycle({
   db,
   extraClosers: [
     ...(relay ? [() => relay.stop()] : []),
+    () => streamHub?.close(),
     () => eventBus.close(),
     ...(pg ? [() => pg.close()] : []),
   ],
@@ -96,7 +100,14 @@ const app = createApp(db, {
   logger,
   pg,
   paperStartingCashCents: config.paperStartingCashCents,
+  eventBus,
 })
+streamHub = app.locals.streamHub
+// Subscribe now rather than on the first browser. A new Kafka consumer group starts at the
+// latest offset only once its partitions are assigned, a few seconds after joining, and
+// anything published in that window is never delivered — so joining lazily dropped the
+// first events every client should have seen.
+streamHub?.start().catch((err) => logger.error('live event stream could not subscribe', { err }))
 
 const server = app.listen(config.port, () => {
   logger.info('backend listening', {
