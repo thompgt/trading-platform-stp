@@ -9,6 +9,7 @@ import { loadConfig, ConfigError } from './config.js'
 import { createLogger } from './lib/logger.js'
 import { createEventBus } from './events/eventBus.js'
 import { OutboxRelay } from './events/outboxRelay.js'
+import { TOPICS } from './events/topics.js'
 
 // Validate everything before opening a file handle or a socket. A misconfigured process that
 // starts and looks healthy is worse than one that refuses to, so this exits non-zero with
@@ -55,6 +56,14 @@ if (config.databaseUrl) {
 // Where committed domain events go. The relay is what moves them there: without it the
 // outbox fills and nothing downstream (the live blotter, settlement) ever hears of an order.
 const eventBus = createEventBus({ type: config.eventBus, brokers: config.kafkaBrokers, logger })
+try {
+  await eventBus.ensureTopics(Object.values(TOPICS))
+} catch (err) {
+  // Not fatal: the relay keeps committed events and retries, and the OutboxBacklog alert
+  // fires if the broker stays unreachable. Refusing to boot would also take down every
+  // route that has nothing to do with events.
+  logger.error('could not create event-bus topics; events will queue in the outbox', { err })
+}
 const relay = pg ? new OutboxRelay({ pg, eventBus, logger }) : null
 relay?.start()
 logger.info('event bus ready', { type: config.eventBus, outboxRelay: Boolean(relay) })

@@ -138,3 +138,16 @@ describe('OutboxRelay', () => {
 function silent() {
   return { info() {}, warn() {}, error() {}, debug() {} }
 }
+
+describe('OutboxRelay publish deadline', () => {
+  it('counts a publish that never answers as a failed attempt instead of hanging', async () => {
+    const bus = { publish: vi.fn(() => new Promise(() => {})) }
+    const pg = fakePg((sql) => (sql.includes('FOR UPDATE SKIP LOCKED') ? [pendingRow()] : []))
+
+    const relay = new OutboxRelay({ pg, eventBus: bus, publishTimeoutMs: 20, logger: silent() })
+
+    expect(await relay.sweep()).toBe(0)
+    const update = pg.statements.find((s) => /SET status = \$1/.test(s.sql))
+    expect(update.params).toEqual(['PENDING', 1, 'publish timed out after 20ms', 'outbox-1'])
+  })
+})

@@ -40,6 +40,9 @@ export class InMemoryEventBus {
     this.history = []
   }
 
+  /** Topics need no setup in memory; present so callers can treat both buses alike. */
+  async ensureTopics() {}
+
   async close() {
     this.emitter.removeAllListeners()
     this.history = []
@@ -84,6 +87,35 @@ export class KafkaEventBus {
       messages: [message],
     })
     return { topic, key: message.key, event }
+  }
+
+  /**
+   * Create the platform's topics if they do not exist. Redpanda (like a production Kafka)
+   * ships with topic auto-creation off, and a producer writing to a missing topic does not
+   * fail — it waits for metadata that never arrives. Creating them up front makes the first
+   * publish behave like every other one. Idempotent: existing topics are left as they are.
+   *
+   * @param {string[]} topics
+   * @param {object} [options]
+   * @param {number} [options.partitions] partitions per new topic; the aggregate id is the
+   *   key, so one order's events stay on one partition and in order
+   */
+  async ensureTopics(topics, { partitions = 3 } = {}) {
+    const admin = getKafkaClient({ brokers: this.brokers, clientId: this.clientId, logger: this.logger }).admin()
+    await admin.connect()
+    try {
+      const existing = new Set(await admin.listTopics())
+      const missing = topics.filter((t) => !existing.has(t))
+      if (missing.length > 0) {
+        await admin.createTopics({
+          topics: missing.map((topic) => ({ topic, numPartitions: partitions, replicationFactor: 1 })),
+          waitForLeaders: true,
+        })
+        this.logger.info('kafka topics created', { topics: missing })
+      }
+    } finally {
+      await admin.disconnect().catch(() => {})
+    }
   }
 
   async subscribe(topic, groupId, handler) {

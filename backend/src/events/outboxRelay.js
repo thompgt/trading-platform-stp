@@ -27,6 +27,9 @@ export class OutboxRelay {
    * @param {number} [params.intervalMs] pause between sweeps
    * @param {number} [params.batchSize] most rows claimed per sweep
    * @param {number} [params.maxRetries] publish attempts before a row is marked FAILED
+   * @param {number} [params.publishTimeoutMs] longest one publish may take before it counts
+   *   as a failed attempt. A broker that accepts the connection but never answers would
+   *   otherwise hold the sweep — and its row locks — open indefinitely.
    * @param {object} [params.logger]
    */
   constructor({
@@ -35,8 +38,10 @@ export class OutboxRelay {
     intervalMs = 500,
     batchSize = 50,
     maxRetries = 5,
+    publishTimeoutMs = 10_000,
     logger = defaultLogger,
   }) {
+    this.publishTimeoutMs = publishTimeoutMs
     this.pg = pg
     this.eventBus = eventBus
     this.intervalMs = intervalMs
@@ -97,7 +102,10 @@ export class OutboxRelay {
       for (const row of rows) {
         try {
           const envelope = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload
-          await this.eventBus.publish(row.topic, envelope, { key: row.aggregate_id })
+          await withTimeout(
+            this.eventBus.publish(row.topic, envelope, { key: row.aggregate_id }),
+            this.publishTimeoutMs,
+          )
           await tx.query(
             `UPDATE outbox_events SET status = 'PUBLISHED', published_at = now() WHERE id = $1`,
             [row.id],
@@ -150,4 +158,13 @@ export class OutboxRelay {
     if (this.inFlight) await this.inFlight
     this.logger.info('outbox relay stopped')
   }
+}
+
+/** Reject if `promise` has not settled within `ms`. */
+function withTimeout(promise, ms) {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`publish timed out after ${ms}ms`)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
