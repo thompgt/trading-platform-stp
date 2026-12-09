@@ -697,6 +697,12 @@ API_KEY=$(openssl rand -hex 24) POSTGRES_PASSWORD=$(openssl rand -hex 16) \
 a known key is an unauthenticated stack, and a database with a known password is the same
 problem one layer down. Set `GROQ_API_KEY` too if you want the gen-AI routes.
 
+Every published port is bound to `127.0.0.1`, so the stack is reachable from this machine only,
+not from other devices on the same network. Containers still reach each other over the
+compose network, and Docker Desktop still lets a container reach a host port bound this way
+(which is how Prometheus scrapes it). On Linux, a container cannot reach a `127.0.0.1`-bound
+host port through `host-gateway`: run the backend with `npm run dev` to monitor it there.
+
 Three services: `postgres`, `backend`, `frontend`. The backend `depends_on` Postgres with
 `condition: service_healthy` rather than `service_started`, because it migrates on boot and so
 needs a database that *accepts connections*, not merely a container that exists — and the
@@ -739,12 +745,14 @@ restarting the container. The stack only *observes* the backend; the backend run
 which is why Prometheus scrapes `host.docker.internal:4000` rather than a Compose service name.
 
 Anonymous access and the default `admin`/`admin` credentials are deliberate for a local sandbox
-and should not be carried into a real deployment (see `workplan.md` §9).
+and should not be carried into a real deployment (see `workplan.md` §9). Both ports are bound to
+`127.0.0.1`, and Grafana's outbound calls (usage reporting, update checks, news feed) are turned
+off, so the monitoring stack makes no requests to the internet once its images are pulled.
 
 ### Tests
 
 ```bash
-cd backend  && npm test          # 35 Vitest suites; Groq is mocked, no API key needed
+cd backend  && npm test          # 36 Vitest suites; Groq is mocked, no API key needed
 cd frontend && npm run test      # 13 Vitest suites, run once
 cd frontend && npm run test:watch
 cd backend  && npm run lint      # oxlint
@@ -756,7 +764,11 @@ cd frontend && npm run lint
 `.github/workflows/ci.yml` runs on every push and pull request, in two parallel jobs on Node
 22: **backend** lint + test, **frontend** lint + test + build. The backend suites need no
 `GROQ_API_KEY` and no network — Groq is mocked and DuckDB runs in-memory — so a test that
-reaches for a real key or a real upstream fails the build rather than passing quietly. The
+reaches for a real key or a real upstream fails the build rather than passing quietly. That is
+enforced, not just intended: both suites load a setup file
+(`backend/test/setup/noExternalNetwork.js`, `frontend/src/test/noExternalNetwork.js`) that
+refuses any TCP connection to a host other than this machine, `fetch` included. CI has no
+deploy, publish or release step, and its token is read-only (`permissions: contents: read`). The
 Postgres layer is the one part not covered: there is no service container in CI and no suite
 over `db/postgres.js` or `db/migrate.js` yet, so the migration runner is currently verified by
 running it, not by a test. That is the next thing to close.
