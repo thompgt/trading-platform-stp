@@ -854,6 +854,14 @@ triage, the indicator library and signal generation, and the full observability 
 Order Blotter, Portfolio, Dashboard and Agent Activity pages are still mock-data UI ahead of
 the corresponding backend agent work.
 
+- **Market data scope is deliberately keyless.** This is an educational project you run on
+  your own machine, so every data source must work without an API key: US equities from
+  synthetic data or Yahoo Finance, options and US Treasuries model-priced from equity bars and
+  the US Treasury yield curve, and FX as ECB reference rates for reporting only. Corporate and
+  municipal bonds are out of scope. Today only Yahoo equities are implemented; the rest is
+  planned — see the
+  [data sources section of the roadmap](./docs/t0-production-roadmap.md#market-data-sources-and-instrument-scope).
+
 - **The order domain is a schema, not yet an API.** Postgres is wired in — pool, metrics,
   readiness ping, shutdown close, and the `001_order_domain.sql` migration with `orders`,
   `executions`, `order_events` and `idempotency_keys` — but there is no `/api/orders` router,

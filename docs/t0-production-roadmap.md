@@ -39,6 +39,50 @@ gets rebuilt later.
 
 ---
 
+## Market data sources and instrument scope
+
+This is an educational project that each person forks and runs on their own machine; it is
+never hosted. That sets two rules for market data:
+
+1. **No API keys.** Every source must work without signing up for anything, so a fresh fork
+   runs end to end with nothing but `docker compose up`.
+2. **Offline by default.** The default source is seeded synthetic data and committed CSV
+   fixtures. Live sources are opt-in.
+
+| Asset class | Source | Role |
+|---|---|---|
+| US equities and ETFs | Seeded synthetic generator and CSV fixtures (default); Yahoo Finance via `yahoo-finance2` (opt-in) | Tradeable |
+| Equity options | **Derived**: model-priced (Black-Scholes, binomial tree for American exercise) from the underlying's bars, realised volatility, Yahoo dividends and the Treasury curve | Tradeable |
+| US Treasuries | **Derived**: a generated set of notes and bonds priced off the [US Treasury daily par yield curve](https://home.treasury.gov/resource-center/data-chart-center/interest-rates) (CSV/XML) | Tradeable |
+| FX | [ECB euro reference rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html), via the [Frankfurter](https://www.frankfurter.app/) JSON API | **Reference only**: converting and reporting values in USD |
+| Corporate and municipal bonds | — | **Out of scope**: no free, keyless, machine-readable price feed |
+
+What follows from this:
+
+- **The ledger stays USD-only.** FX rates are read for conversion and reporting; FX never
+  enters orders, positions or settlement. Making FX tradeable would mean balances per
+  currency, T+2 spot settlement and revaluation, and is not planned.
+- **The Treasury curve is used twice**: to price Treasuries and as the options model's
+  risk-free rate.
+- **Derived prices are labelled.** Every bar and price records its `source`
+  (`synthetic`, `fixture`, `yahoo`, `derived`, `ecb`, `treasury`), so a model price can never
+  be mistaken for a market price. Options have no real implied volatility, skew or bid-ask
+  spread; Treasuries have no real dealer quotes.
+- **No quote or order-book data.** None of the keyless sources provide it, so execution-cost
+  analysis and surveillance run on synthetic quotes.
+- **Yahoo is unofficial.** It needs no key but can break, rate-limit or change format without
+  notice, which is why it is not the default. Its terms cover personal use: fetch on your own
+  machine, and never commit Yahoo data to this repo — fixtures are synthetic or tiny.
+- **Keyed providers are deliberately excluded** (FRED, Polygon, Databento, Alpaca, and
+  others). They are good sources, but they would make every fork depend on a sign-up.
+
+Implementing this needs an **instrument master** table — asset class, currency, contract
+size, expiry, coupon, settlement cycle — so risk, settlement and the ledger read how to treat
+a trade from the instrument instead of assuming US equities, plus a separate FX rates table
+that reporting reads from.
+
+---
+
 ## Phases
 
 Each phase is independently demoable and leaves `main` green.
