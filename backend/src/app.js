@@ -8,6 +8,7 @@ import { analyticsRouter } from './routes/analytics.js'
 import { settlementRouter } from './routes/settlement.js'
 import { ordersRouter } from './routes/orders.js'
 import { eventsRouter } from './routes/events.js'
+import { opsRouter } from './routes/ops.js'
 import { StreamHub } from './events/streamHub.js'
 import { metricsRouter } from './routes/metrics.js'
 import { healthRouter } from './routes/health.js'
@@ -86,13 +87,14 @@ export function createApp(
   // The two Groq-backed routers are additionally capped: authentication says who may call
   // them, the limit says how often, and only the second one bounds the bill.
   app.use('/api/strategy', rateLimit({ windowMs: 60_000, max: 20 }), strategyRouter())
-  app.use('/api/copilot', rateLimit({ windowMs: 60_000, max: 20 }), copilotRouter())
+  app.use('/api/copilot', rateLimit({ windowMs: 60_000, max: 20 }), copilotRouter({ pg }))
   app.use('/api/analytics', analyticsRouter(db))
   app.use('/api/settlement', settlementRouter())
   app.use('/api/orders', ordersRouter({ pg, db, startingCashCents: paperStartingCashCents }))
   const hub = eventBus ? new StreamHub({ eventBus, isDraining, logger }) : null
   app.locals.streamHub = hub
   app.use('/api/events', eventsRouter({ hub }))
+  app.use('/api/ops', rateLimit({ windowMs: 60_000, max: 20 }), opsRouter())
 
   // Last-resort handler: never leak stack traces or internals, always return JSON. Routes
   // reach it with next(err) rather than writing their own catch-block response.
