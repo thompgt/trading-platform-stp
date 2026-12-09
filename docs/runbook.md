@@ -206,3 +206,48 @@ settlement or reconciliation.
 2. Check the fails policy in `posttrade/settlement.js` is still what you intend.
 3. Under T+0, a fail cannot be left to the next batch. Anything unexplained after the first
    pass is escalated, not requeued.
+
+## OutboxBacklog
+
+**What is happening.** Events have been committed to `outbox_events` but not published to the
+event bus for over a minute. Requests still succeed, so nothing else looks wrong: the database
+is ahead of every consumer, including the live blotter.
+
+**Confirm.**
+```bash
+docker exec stp-postgres psql -U stp -d stp -c \
+  "SELECT status, count(*), min(created_at) FROM outbox_events GROUP BY status"
+docker logs stp-backend --since 15m | jq 'select(.msg == "outbox event not published")'
+docker exec stp-redpanda rpk cluster health
+```
+
+**Do.**
+1. If Redpanda is unhealthy or stopped, bring it back (`docker compose up -d redpanda`). The
+   relay retries on its own; the backlog drains without a restart.
+2. If the broker is healthy but nothing publishes, check the backend log for
+   `outbox relay sweep failed` — a database error stops the sweep, not just one row.
+3. Delivery is at-least-once, so a backlog that drains will not lose events. It can deliver
+   one twice; consumers dedupe on the envelope `id`.
+
+## OutboxEventsFailed
+
+**What is happening.** At least one outbox row failed to publish five times and is now
+`FAILED`. The relay no longer retries it, so no consumer will see that event.
+
+**Confirm.**
+```bash
+docker exec stp-postgres psql -U stp -d stp -c \
+  "SELECT id, topic, aggregate_id, retry_count, last_error, created_at
+     FROM outbox_events WHERE status = 'FAILED' ORDER BY created_at"
+```
+
+**Do.**
+1. Read `last_error`. A payload the broker rejects (too large, a topic that cannot be created)
+   will fail again; fix the cause first.
+2. Once the cause is fixed, requeue — the relay publishes it on its next sweep:
+   ```sql
+   UPDATE outbox_events SET status = 'PENDING', retry_count = 0, last_error = NULL
+    WHERE status = 'FAILED';
+   ```
+3. Never delete a FAILED row to clear the alert: it is the only record that a consumer is
+   missing an event.

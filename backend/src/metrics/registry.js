@@ -89,6 +89,34 @@ export const pgPoolWaiting = new Gauge({
   registers: [register],
 })
 
+// The transactional outbox. Events are committed with the change they describe and published
+// afterwards by events/outboxRelay.js, so a backlog here means the UI and every consumer are
+// behind the database even though every request succeeded — invisible from the HTTP metrics.
+export const outboxPendingEvents = new Gauge({
+  name: 'stp_outbox_pending_events',
+  help: 'Outbox events committed but not yet published to the event bus',
+  registers: [register],
+})
+
+export const outboxOldestPendingAgeSeconds = new Gauge({
+  name: 'stp_outbox_oldest_pending_age_seconds',
+  help: 'Age of the oldest unpublished outbox event, in seconds (0 when none are pending)',
+  registers: [register],
+})
+
+export const outboxFailedEvents = new Gauge({
+  name: 'stp_outbox_failed_events',
+  help: 'Outbox events that exhausted their publish retries and need an operator',
+  registers: [register],
+})
+
+export const outboxPublishedTotal = new Counter({
+  name: 'stp_outbox_published_total',
+  help: 'Outbox events published to the event bus, by topic',
+  labelNames: ['topic'],
+  registers: [register],
+})
+
 export const marketDataFetchDuration = new Histogram({
   name: 'stp_market_data_fetch_duration_seconds',
   help: 'Upstream Yahoo Finance fetch latency in seconds',

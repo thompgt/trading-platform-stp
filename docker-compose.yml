@@ -41,6 +41,33 @@ services:
       retries: 10
       start_period: 10s
 
+  # The event bus for order, fill and settlement events: Kafka-compatible, a single binary,
+  # no JVM or ZooKeeper. The backend's outbox relay publishes committed events here.
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.14
+    container_name: stp-redpanda
+    restart: unless-stopped
+    command:
+      - redpanda start
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:${KAFKA_PORT:-19092}
+      - --mode dev-container
+      - --smp 1
+      - --memory 512M
+    ports:
+      # For tools on this machine (rpk, kcat). The backend uses the internal listener.
+      - '127.0.0.1:${KAFKA_PORT:-19092}:19092'
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+      # Turns off Redpanda's vendor metrics reporter from the first boot; see the file.
+      - ./redpanda/.bootstrap.yaml:/etc/redpanda/.bootstrap.yaml:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'rpk cluster health | grep -q "Healthy:.*true"']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
   backend:
     build:
       context: ./backend
@@ -64,12 +91,16 @@ services:
       TRUST_PROXY: '0'
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       DATABASE_URL: postgres://${POSTGRES_USER:-stp}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-stp}
+      EVENT_BUS: kafka
+      KAFKA_BROKERS: redpanda:9092
     volumes:
       - backend-data:/app/data
     depends_on:
       postgres:
         # Not `service_started`: the backend migrates on boot, so it needs a database that
         # accepts connections, not merely a container that exists.
+        condition: service_healthy
+      redpanda:
         condition: service_healthy
     # Give the drain in src/lifecycle.js room to finish before Docker escalates to SIGKILL:
     # comfortably above SHUTDOWN_DRAIN_MS + SHUTDOWN_TIMEOUT_MS.
@@ -94,3 +125,4 @@ services:
 volumes:
   backend-data:
   postgres-data:
+  redpanda-data:

@@ -525,6 +525,9 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `DUCKDB_PATH` | backend env | `./data/market.duckdb` | Bar cache file |
 | `DATABASE_URL` | `backend/.env` | — | Postgres for the order domain; optional in dev, **required in production** |
 | `PG_POOL_MAX` | backend env | `10` | Postgres pool size |
+| `EVENT_BUS` | backend env | `memory` | Where committed outbox events are published: `memory` (this process) or `kafka` |
+| `KAFKA_BROKERS` | backend env | — | Comma-separated `host:port` list; required when `EVENT_BUS=kafka` |
+| `TEST_DATABASE_URL` | shell | — | Postgres the `npm run test:db` suites may create throwaway databases on |
 | `VITE_API_BASE_URL` | `frontend/.env` | `http://localhost:4000/api` | API base the SPA calls |
 | `VITE_API_KEY` | `frontend/.env` | — | Must match the backend's `API_KEY` |
 
@@ -757,6 +760,15 @@ cd frontend && npm run test      # 13 Vitest suites, run once
 cd frontend && npm run test:watch
 cd backend  && npm run lint      # oxlint
 cd frontend && npm run lint
+```
+
+The SQL in the order domain can only be checked against a real database, so those suites live
+in `backend/test/db/`, run against a throwaway Postgres, and are **skipped unless
+`TEST_DATABASE_URL` is set**. CI runs unit tests and lint only, so this is a local gate:
+
+```bash
+docker run -d --name stp-pg-test -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine
+cd backend && TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres npm run test:db
 ```
 
 ### CI

@@ -142,6 +142,28 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
     // this is a second connection rather than a replacement — see db/postgres.js.
     databaseUrl: env.DATABASE_URL || null,
     pgPoolMax: readInt(env, 'PG_POOL_MAX', 10, { min: 1, max: 100 }, problems),
+    // Where committed outbox events are published. 'memory' keeps them inside this process,
+    // which is all a single instance needs; 'kafka' publishes to the broker in KAFKA_BROKERS
+    // (Redpanda in docker-compose.yml) so other instances and consumers see them too.
+    eventBus: env.EVENT_BUS || 'memory',
+    kafkaBrokers: (env.KAFKA_BROKERS || '')
+      .split(',')
+      .map((b) => b.trim())
+      .filter(Boolean),
+  }
+
+  if (!['memory', 'kafka'].includes(config.eventBus)) {
+    problems.push(`EVENT_BUS must be memory or kafka, got "${config.eventBus}"`)
+  }
+  if (config.eventBus === 'kafka') {
+    if (config.kafkaBrokers.length === 0) {
+      problems.push('KAFKA_BROKERS must list at least one host:port when EVENT_BUS=kafka')
+    }
+    for (const broker of config.kafkaBrokers) {
+      if (!/^[A-Za-z0-9.-]+:\d{1,5}$/.test(broker)) {
+        problems.push(`KAFKA_BROKERS entry "${broker}" must be host:port`)
+      }
+    }
   }
 
   if (config.databaseUrl) {
