@@ -29,6 +29,9 @@ WORKDIR /app
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
 COPY --chown=node:node src ./src
+# Applied at boot by src/db/migrate.js, which reads them from /app/migrations. Without them the
+# container exits on its first start against Postgres.
+COPY --chown=node:node migrations ./migrations
 
 # The DuckDB file lives on a volume, not in the image layer, so a redeploy does not discard
 # the bar cache and two containers do not each get their own private copy.
