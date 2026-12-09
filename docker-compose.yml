@@ -28,7 +28,7 @@ services:
     ports:
       # Published for psql and local development. Nothing in the stack needs it — the backend
       # reaches Postgres over the compose network by service name.
-      - '${POSTGRES_PORT:-5432}:5432'
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -48,7 +48,7 @@ services:
     container_name: stp-backend
     restart: unless-stopped
     ports:
-      - '${BACKEND_PORT:-4000}:4000'
+      - '127.0.0.1:${BACKEND_PORT:-4000}:4000'
     environment:
       NODE_ENV: production
       PORT: '4000'
@@ -86,7 +86,7 @@ services:
     container_name: stp-frontend
     restart: unless-stopped
     ports:
-      - '${FRONTEND_PORT:-8080}:80'
+      - '127.0.0.1:${FRONTEND_PORT:-8080}:80'
     depends_on:
       backend:
         condition: service_healthy

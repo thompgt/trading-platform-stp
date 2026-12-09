@@ -14,7 +14,7 @@ services:
     container_name: stp-prometheus
     restart: unless-stopped
     ports:
-      - '9090:9090'
+      - '127.0.0.1:9090:9090'
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
@@ -36,7 +36,7 @@ services:
     restart: unless-stopped
     ports:
       # 3001 rather than Grafana's default 3000, which collides with too many dev servers.
-      - '3001:3000'
+      - '127.0.0.1:3001:3000'
     depends_on:
       - prometheus
     environment:
@@ -49,6 +49,14 @@ services:
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_USERS_DEFAULT_THEME: light
       GF_FEATURE_TOGGLES_ENABLE: ''
+      # Nothing in this stack calls out. Grafana otherwise reports usage stats to grafana.com,
+      # checks it for core and plugin updates, and loads a news feed from it in the browser.
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: 'false'
+      GF_NEWS_NEWS_FEED_ENABLED: 'false'
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: 'false'
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
