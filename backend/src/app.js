@@ -6,6 +6,7 @@ import { strategyRouter } from './routes/strategy.js'
 import { copilotRouter } from './routes/copilot.js'
 import { analyticsRouter } from './routes/analytics.js'
 import { settlementRouter } from './routes/settlement.js'
+import { ordersRouter } from './routes/orders.js'
 import { metricsRouter } from './routes/metrics.js'
 import { healthRouter } from './routes/health.js'
 import { httpMetricsMiddleware } from './metrics/httpMetrics.js'
@@ -32,6 +33,7 @@ const DEFAULT_JSON_LIMIT = '2mb'
  * @param {() => boolean} [options.isDraining] true once graceful shutdown has begun
  * @param {object} [options.logger] structured logger for the access log
  * @param {object|null} [options.pg] Postgres handle backing the order domain
+ * @param {number} [options.paperStartingCashCents] paper capital each account starts with
  */
 export function createApp(
   db,
@@ -43,6 +45,7 @@ export function createApp(
     isDraining = () => false,
     logger = defaultLogger,
     pg = null,
+    paperStartingCashCents = 0,
   } = {},
 ) {
   const app = express()
@@ -82,6 +85,7 @@ export function createApp(
   app.use('/api/copilot', rateLimit({ windowMs: 60_000, max: 20 }), copilotRouter())
   app.use('/api/analytics', analyticsRouter(db))
   app.use('/api/settlement', settlementRouter())
+  app.use('/api/orders', ordersRouter({ pg, db, startingCashCents: paperStartingCashCents }))
 
   // Last-resort handler: never leak stack traces or internals, always return JSON. Routes
   // reach it with next(err) rather than writing their own catch-block response.

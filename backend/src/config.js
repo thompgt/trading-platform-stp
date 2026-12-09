@@ -145,6 +145,10 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
     // Where committed outbox events are published. 'memory' keeps them inside this process,
     // which is all a single instance needs; 'kafka' publishes to the broker in KAFKA_BROKERS
     // (Redpanda in docker-compose.yml) so other instances and consumers see them too.
+    // Paper capital every account starts with, in whole dollars. Pre-trade risk adds the
+    // account's posted cash movements to this; there is no real money anywhere.
+    paperStartingCashCents:
+      readInt(env, 'PAPER_STARTING_CASH', 1_000_000, { min: 0, max: 1_000_000_000_000 }, problems) * 100,
     eventBus: env.EVENT_BUS || 'memory',
     kafkaBrokers: (env.KAFKA_BROKERS || '')
       .split(',')

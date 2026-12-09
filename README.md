@@ -137,7 +137,7 @@ flowchart TB
 
     subgraph API["Backend — Node.js / Express 5"]
         direction LR
-        Routes["/api/data · /api/simulation<br/>/api/analytics · /api/strategy<br/>/api/copilot · /api/settlement<br/>/api/metrics"]
+        Routes["/api/data · /api/simulation<br/>/api/analytics · /api/strategy<br/>/api/copilot · /api/settlement<br/>/api/orders · /api/metrics"]
     end
 
     subgraph Rules["Deterministic agents — reproducible, no model"]
@@ -525,6 +525,7 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `DUCKDB_PATH` | backend env | `./data/market.duckdb` | Bar cache file |
 | `DATABASE_URL` | `backend/.env` | — | Postgres for the order domain; optional in dev, **required in production** |
 | `PG_POOL_MAX` | backend env | `10` | Postgres pool size |
+| `PAPER_STARTING_CASH` | backend env | `1000000` | Paper capital each account starts with, in whole dollars |
 | `EVENT_BUS` | backend env | `memory` | Where committed outbox events are published: `memory` (this process) or `kafka` |
 | `KAFKA_BROKERS` | backend env | — | Comma-separated `host:port` list; required when `EVENT_BUS=kafka` |
 | `TEST_DATABASE_URL` | shell | — | Postgres the `npm run test:db` suites may create throwaway databases on |
@@ -886,12 +887,16 @@ the corresponding backend agent work.
   planned — see the
   [data sources section of the roadmap](./docs/t0-production-roadmap.md#market-data-sources-and-instrument-scope).
 
-- **The order domain is a schema, not yet an API.** Postgres is wired in — pool, metrics,
-  readiness ping, shutdown close, and the `001_order_domain.sql` migration with `orders`,
-  `executions`, `order_events` and `idempotency_keys` — but there is no `/api/orders` router,
-  no state machine and no intake path yet, so nothing writes to those tables. The Blotter and
-  Portfolio pages still render `frontend/src/data/mockData.js`. Everything else runs with or
-  without `DATABASE_URL` set.
+- **Order intake works; execution after it is not wired yet.** `POST /api/orders` validates an
+  order, runs it through pre-trade risk (buying power net of working buys, no short selling,
+  post-trade concentration, judged at the limit price or the last bar's close) and records
+  `NEW → PENDING_RISK → WORKING` or `REJECTED` in `order_events` and the outbox, in one
+  transaction. Retries are idempotent (`Idempotency-Key`, or the account's `clientOrderId`).
+  `GET /api/orders`, `/api/orders/:id` and `/api/orders/:id/events` read it back. Working
+  orders are not filled by anything yet. Orders need Postgres and answer 503 without it; a
+  fresh install has one account, `PAPER-001`, funded by `PAPER_STARTING_CASH`. The Portfolio
+  page still renders `frontend/src/data/mockData.js`. Everything else runs with or without
+  `DATABASE_URL` set.
 
 - Bars for a symbol live in one table regardless of bar size, so fetching both daily and
   5-minute data for the same symbol makes the replay mix granularities. Annualized figures

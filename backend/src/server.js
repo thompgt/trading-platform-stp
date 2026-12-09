@@ -95,6 +95,7 @@ const app = createApp(db, {
   isDraining: lifecycle.isDraining,
   logger,
   pg,
+  paperStartingCashCents: config.paperStartingCashCents,
 })
 
 const server = app.listen(config.port, () => {
