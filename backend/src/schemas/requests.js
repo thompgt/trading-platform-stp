@@ -98,3 +98,65 @@ export const copilotAskBody = z.object({
   // shape is the caller's business, the size is not.
   facts: z.unknown().optional(),
 })
+
+// --- /api/orders ----------------------------------------------------------------------
+
+const ORDER_STATUSES = [
+  'NEW',
+  'PENDING_RISK',
+  'REJECTED',
+  'WORKING',
+  'PARTIALLY_FILLED',
+  'FILLED',
+  'CANCELLED',
+  'ALLOCATED',
+  'SETTLED',
+]
+
+/**
+ * A new order. Quantities are whole shares — the settlement maths (`notionalCents`) refuses
+ * anything else, so a fractional quantity is rejected here rather than half-way through.
+ * Prices are dollars with at most six decimals, the precision the order tables store.
+ */
+export const createOrderBody = z
+  .object({
+    clientOrderId: z.string().trim().min(1, 'clientOrderId is required').max(100),
+    accountId: z.string().trim().min(1, 'accountId is required').max(50),
+    symbol: symbol.transform((s) => s.toUpperCase()),
+    side: z.enum(['BUY', 'SELL'], { message: 'side must be BUY or SELL' }),
+    orderType: z.enum(['MARKET', 'LIMIT'], { message: 'orderType must be MARKET or LIMIT' }),
+    timeInForce: z.enum(['DAY', 'IOC', 'FOK', 'GTC']).default('DAY'),
+    quantity: z
+      .number({ message: 'quantity must be a number' })
+      .int('quantity must be a whole number of shares')
+      .positive('quantity must be positive')
+      .max(1_000_000_000, 'quantity is implausibly large'),
+    limitPrice: z
+      .number()
+      .positive('limitPrice must be positive')
+      .max(1_000_000, 'limitPrice is implausibly large')
+      .refine((p) => Math.abs(p * 1e6 - Math.round(p * 1e6)) < 1e-6, {
+        message: 'limitPrice has more than six decimal places',
+      })
+      .optional(),
+  })
+  .refine((data) => data.orderType !== 'LIMIT' || data.limitPrice != null, {
+    message: 'limitPrice is required for LIMIT orders',
+    path: ['limitPrice'],
+  })
+  .refine((data) => data.orderType !== 'MARKET' || data.limitPrice == null, {
+    message: 'limitPrice must not be set on a MARKET order',
+    path: ['limitPrice'],
+  })
+
+export const listOrdersQuery = z.object({
+  accountId: z.string().trim().min(1).max(50).optional(),
+  symbol: symbol.transform((s) => s.toUpperCase()).optional(),
+  status: z.enum(ORDER_STATUSES).optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(50),
+  offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+})
+
+export const orderIdParam = z.object({
+  id: z.string().uuid('order id must be a UUID'),
+})
