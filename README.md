@@ -355,7 +355,7 @@ trading-platform-stp/
 │     ├─ provisioning/            datasource + dashboard providers (no setup wizard)
 │     └─ dashboards/stp-platform.json
 │
-├─ .github/workflows/ci.yml       lint + test both packages, plus the frontend build
+├─ .github/workflows/ci.yml       tests for both packages, on pull requests
 ├─ docs/screenshots/              UI and Grafana screenshots used below
 └─ workplan.md                    full design doc: agent roster, lifecycle, AWS, roadmap
 ```
@@ -777,7 +777,7 @@ cd frontend && npm run lint
 
 The SQL in the order domain can only be checked against a real database, so those suites live
 in `backend/test/db/`, run against a throwaway Postgres, and are **skipped unless
-`TEST_DATABASE_URL` is set**. CI runs unit tests and lint only, so this is a local gate:
+`TEST_DATABASE_URL` is set**. CI runs unit tests only, so this is a local gate:
 
 ```bash
 docker run -d --name stp-pg-test -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine
@@ -786,8 +786,8 @@ cd backend && TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgre
 
 ### CI
 
-`.github/workflows/ci.yml` runs on every push and pull request, in two parallel jobs on Node
-22: **backend** lint + test, **frontend** lint + test + build. The backend suites need no
+`.github/workflows/ci.yml` runs on every pull request, in two parallel jobs on Node
+22: **backend** test, **frontend** test. The backend suites need no
 `GROQ_API_KEY` and no network — Groq is mocked and DuckDB runs in-memory — so a test that
 reaches for a real key or a real upstream fails the build rather than passing quietly. That is
 enforced, not just intended: both suites load a setup file
