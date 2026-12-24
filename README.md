@@ -777,7 +777,7 @@ cd frontend && npm run lint
 
 The SQL in the order domain can only be checked against a real database, so those suites live
 in `backend/test/db/`, run against a throwaway Postgres, and are **skipped unless
-`TEST_DATABASE_URL` is set**. CI runs unit tests only, so this is a local gate:
+`TEST_DATABASE_URL` is set**. CI sets it, against a Postgres service container. Locally:
 
 ```bash
 docker run -d --name stp-pg-test -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine
@@ -794,9 +794,8 @@ enforced, not just intended: both suites load a setup file
 (`backend/test/setup/noExternalNetwork.js`, `frontend/src/test/noExternalNetwork.js`) that
 refuses any TCP connection to a host other than this machine, `fetch` included. CI has no
 deploy, publish or release step, and its token is read-only (`permissions: contents: read`). The
-Postgres layer is the one part not covered: there is no service container in CI and no suite
-over `db/postgres.js` or `db/migrate.js` yet, so the migration runner is currently verified by
-running it, not by a test. That is the next thing to close.
+backend job runs a Postgres 17 service container, so the order, ledger, settlement and
+migration SQL is tested against a real database on every pull request.
 
 Backend coverage: DuckDB bar storage round-trip, the replay engine (step/rewind/jump-to-date,
 including resimulating from a rewound point), the Groq agents (invalid JSON is retried and, if
