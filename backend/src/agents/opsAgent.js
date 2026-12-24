@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { RUNBOOKS, searchRunbooks } from './rag/runbookIndex.js'
+import { RUNBOOKS } from './rag/runbookIndex.js'
 import { callGroqForJson } from './llmJson.js'
 
 export const PROPOSED_ACTIONS = ['SWEEP_FUNDS', 'AMEND_SSI', 'RETRY_INSTRUCTION', 'REJECT_CONFIRM', 'ESCALATE_MANUAL']
@@ -42,7 +42,9 @@ const FALLBACK_RUNBOOK = {
  */
 export async function diagnoseOpsBreak(breakRecord, { useLlm = Boolean(process.env.GROQ_API_KEY), ...opts } = {}) {
   const { id, breakType, symbol, side, quantity, requiredCashCents, availableCashCents } = breakRecord
-  const runbook = searchRunbooks(breakType, breakType)[0] ?? FALLBACK_RUNBOOK
+  // Only the runbook written for this type. A keyword match would do for a search box, but here
+  // it hands a break nobody has a procedure for the steps for some other one.
+  const runbook = RUNBOOKS.find((r) => r.category === breakType) ?? FALLBACK_RUNBOOK
   const common = {
     breakId: id,
     runbookReference: `${runbook.id}: ${runbook.title}`,

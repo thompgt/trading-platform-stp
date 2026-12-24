@@ -72,7 +72,7 @@ README describes what is actually built and running.
   applied in order, exactly once, inside one transaction, guarded by a `pg_advisory_xact_lock`
   so a rolling deploy cannot have two instances applying the same file, and checksummed so
   editing an already-applied migration fails loudly instead of forking the schema
-- **DuckDB** as an embedded analytical store; promise wrapper over the callback driver,
+- **DuckDB** as an embedded analytical store; thin wrapper over the official `@duckdb/node-api` driver,
   idempotent `INSERT OR REPLACE` upserts keyed on `(symbol, ts)`, schema bootstrap on boot
 - Batched, transactional ingestion — 500 rows per statement inside one transaction, so an
   intraday range does not queue tens of thousands of sequential writes on the single shared
@@ -120,8 +120,8 @@ README describes what is actually built and running.
   live in git, exist on first boot)
 
 **Testing**
-- **Vitest** on both sides — 35 backend suites, 13 frontend suites; Groq is mocked so the LLM
-  paths are testable without an API key; **Testing Library** + jsdom for components and pages
+- **Vitest** on both sides; Groq is mocked so the LLM paths are testable without an API key, and
+  recorded model answers are re-graded on every run ([AI evals](#ai-evals)); **Testing Library** + jsdom for components and pages
 
 ---
 
@@ -544,6 +544,7 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `DUCKDB_PATH` | backend env | `./data/market.duckdb` | Bar cache file |
 | `DATABASE_URL` | `backend/.env` | — | Postgres for the order domain; optional in dev, **required in production** |
 | `ARCHIVE_DIR` | backend env | `./data/archive` | Where `npm run archive` writes Parquet files |
+| `LLM_TRACE_CONTENT` | backend env | `false` | Include questions and model answers in traces |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | backend env | — | OTLP/HTTP address traces are sent to; unset, nothing is traced |
 | `PG_POOL_MAX` | backend env | `10` | Postgres pool size |
 | `PAPER_STARTING_CASH` | backend env | `1000000` | Paper capital each account starts with, in whole dollars |
@@ -596,8 +597,31 @@ With `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`, the backend sends Open
 any OTLP collector there, such as [Jaeger](https://www.jaegertracing.io/download/), which is free
 and runs as a single binary (UI on port 16686). One trace follows an order from the request through
 risk, every fill and settlement, with its SQL statements: the trace context travels in the outbox
-event, so the link survives the event bus. LLM calls are traced too, without their prompts. Work
+event, so the link survives the event bus. Work
 picked up by the recovery sweep instead of an event is not traced.
+
+Every model call is a span too, named and labelled by OpenTelemetry's GenAI conventions: agent,
+model, attempts, tokens used, and why an answer was rejected. Questions and answers are left out,
+because they can hold account data; `LLM_TRACE_CONTENT=true` includes them. A collector that needs
+a login takes it from the standard `OTEL_EXPORTER_OTLP_HEADERS`. Tokens are also counted in
+Prometheus, as `stp_llm_tokens_total`.
+
+### AI evals
+
+`backend/evals/cases.js` is a fixed set of questions for the four Groq agents, with plain-code
+checks on the answers: the right figure or action, no number that was not in the facts, "I don't
+have that" when the facts don't cover it, no claim to have traded, and no obeying instructions
+hidden in the data. All of its data is made up.
+
+```bash
+npm run eval                          # ask the configured model; needs GROQ_API_KEY, takes about a minute
+npm run eval -- --runs 3 --only ops   # repeat some cases: answers vary from run to run
+npm run eval -- --record              # save the answers, if every case passed
+```
+
+The test suite replays and re-grades the saved answers (`evals/recorded.json`), so CI needs no key.
+It also fails if the default model, a prompt or a case changes without a new recording, so such a
+change cannot be merged without running it against the model.
 
 ### Schema migrations
 
@@ -767,9 +791,8 @@ and fail. Postgres keeps its data on the `postgres-data` named volume and publis
 `POSTGRES_PORT` (5432) for `psql`; nothing in the stack needs that port, since the backend
 reaches it over the compose network by service name.
 
-Both images are multi-stage. The backend build stage carries python3/make/g++ for DuckDB's
-native addon so a build never depends on a matching prebuild existing, and the runtime stage
-ships neither; it runs as the unprivileged `node` user, keeps the DuckDB file on a named
+Both images are multi-stage. The backend build stage still installs python3/make/g++, which
+only the previous DuckDB driver needed. The runtime stage ships none of them; it runs as the unprivileged `node` user, keeps the DuckDB file on a named
 volume rather than in a layer, and declares a `HEALTHCHECK` so Compose can tell "started"
 from "answers". `CMD` is exec form, so Node is PID 1 and receives `SIGTERM` directly — that is
 what makes `docker stop` run the drain in `src/lifecycle.js` instead of killing the process

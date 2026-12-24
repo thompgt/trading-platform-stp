@@ -1,4 +1,4 @@
-import duckdb from 'duckdb'
+import { DuckDBInstance, DuckDBTimestampValue } from '@duckdb/node-api'
 import { duckdbQueryDuration } from '../metrics/registry.js'
 
 /**
@@ -10,38 +10,40 @@ function operationOf(sql) {
   return sql.trim().split(/\s+/, 1)[0].toUpperCase() || 'UNKNOWN'
 }
 
-/** Thin promise wrapper around the callback-based `duckdb` driver. */
+/** The driver takes its own timestamp type, in microseconds, rather than a Date. */
+const toDuck = (value) => (value instanceof Date ? new DuckDBTimestampValue(BigInt(value.getTime()) * 1000n) : value)
+
+/**
+ * Open a database and return plain `run` / `all` / `close` functions over one connection.
+ * Opening happens in the background; a failure surfaces from the first call that needs it.
+ */
 export function openDatabase(path) {
-  const db = new duckdb.Database(path)
-  const conn = db.connect()
+  const opening = DuckDBInstance.create(path).then(async (instance) => ({ instance, conn: await instance.connect() }))
+  opening.catch(() => {}) // reported by the first query, not as an unhandled rejection
 
-  function run(sql, ...params) {
+  async function timed(sql, params, query) {
     const end = duckdbQueryDuration.startTimer({ operation: operationOf(sql) })
-    return new Promise((resolve, reject) => {
-      conn.run(sql, ...params, (err) => {
-        end()
-        return err ? reject(err) : resolve()
-      })
-    })
+    try {
+      const { conn } = await opening
+      return await query(conn, params.length > 0 ? params.map(toDuck) : undefined)
+    } finally {
+      end()
+    }
   }
 
-  function all(sql, ...params) {
-    const end = duckdbQueryDuration.startTimer({ operation: operationOf(sql) })
-    return new Promise((resolve, reject) => {
-      conn.all(sql, ...params, (err, rows) => {
-        end()
-        return err ? reject(err) : resolve(rows)
-      })
-    })
+  return {
+    run: (sql, ...params) =>
+      timed(sql, params, async (conn, values) => {
+        await conn.run(sql, values)
+      }),
+    all: (sql, ...params) =>
+      timed(sql, params, async (conn, values) => (await conn.runAndReadAll(sql, values)).getRowObjectsJS()),
+    async close() {
+      const { instance, conn } = await opening
+      conn.closeSync()
+      instance.closeSync()
+    },
   }
-
-  function close() {
-    return new Promise((resolve, reject) => {
-      db.close((err) => (err ? reject(err) : resolve()))
-    })
-  }
-
-  return { run, all, close }
 }
 
 export async function initSchema(db) {

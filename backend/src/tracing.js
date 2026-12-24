@@ -62,13 +62,14 @@ function fail(span, err) {
  * Run `fn` inside a span, ending it when `fn` settles and marking it failed if it throws.
  * @param {string} name
  * @param {object} options
+ * @param {number} [options.kind] SpanKind, internal by default
  * @param {object} [options.attributes]
  * @param {object} [options.carrier] continue the trace stored by `traceCarrier`
  * @param {(span: object) => Promise<any>} fn
  */
-export function withSpan(name, { attributes = {}, carrier = null } = {}, fn) {
+export function withSpan(name, { kind = SpanKind.INTERNAL, attributes = {}, carrier = null } = {}, fn) {
   const parent = carrier ? propagation.extract(ROOT_CONTEXT, carrier) : context.active()
-  return tracer().startActiveSpan(name, { attributes }, parent, async (span) => {
+  return tracer().startActiveSpan(name, { kind, attributes }, parent, async (span) => {
     try {
       return await fn(span)
     } catch (err) {

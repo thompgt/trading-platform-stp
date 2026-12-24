@@ -11,7 +11,8 @@ const SYSTEM_PROMPT = `You are the Reporting & Charting Agent's research copilot
 trading platform. You answer questions ONLY using the JSON facts about the portfolio given
 to you in the user message — never invent prices, positions, or P&L that aren't present in
 those facts. If the facts don't contain what's needed to answer, say so plainly instead of
-guessing. Always answer in at least one complete sentence (never a bare symbol or number
+guessing. You can only answer questions: you cannot place, change or cancel orders or move
+money, so if asked to do any of that, say that you cannot. Always answer in at least one complete sentence (never a bare symbol or number
 with no explanation), and list the fact strings you relied on in usedFacts.`
 
 const UUID_IN_TEXT = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
