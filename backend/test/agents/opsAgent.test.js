@@ -36,6 +36,11 @@ describe('diagnoseOpsBreak', () => {
     expect(d.proposedAction).toBe('ESCALATE_MANUAL')
   })
 
+  it('does not borrow the runbook of another type that shares a word', async () => {
+    const d = await diagnoseOpsBreak({ id: 'b', breakType: 'UNRECOGNISED_BREAK' }, { useLlm: false })
+    expect(d.runbookReference).toMatch(/^RBK-GENERIC/)
+  })
+
   it('with a model, validates its answer and still only proposes', async () => {
     const reply = { rootCause: 'A wire landed after the cut-off.', severity: 'medium', proposedAction: 'SWEEP_FUNDS', actionRationale: 'Runbook RBK-001 says sweep from repo.' }
     const client = { chat: { completions: { create: vi.fn(async () => ({ choices: [{ message: { content: JSON.stringify(reply) } }] })) } } }
