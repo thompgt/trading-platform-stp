@@ -791,9 +791,8 @@ and fail. Postgres keeps its data on the `postgres-data` named volume and publis
 `POSTGRES_PORT` (5432) for `psql`; nothing in the stack needs that port, since the backend
 reaches it over the compose network by service name.
 
-Both images are multi-stage. The backend build stage still carries python3/make/g++, which the old DuckDB driver needed for its
-native addon so a build never depends on a matching prebuild existing, and the runtime stage
-ships neither; it runs as the unprivileged `node` user, keeps the DuckDB file on a named
+Both images are multi-stage. The backend build stage still installs python3/make/g++, which
+only the previous DuckDB driver needed. The runtime stage ships none of them; it runs as the unprivileged `node` user, keeps the DuckDB file on a named
 volume rather than in a layer, and declares a `HEALTHCHECK` so Compose can tell "started"
 from "answers". `CMD` is exec form, so Node is PID 1 and receives `SIGTERM` directly — that is
 what makes `docker stop` run the drain in `src/lifecycle.js` instead of killing the process
