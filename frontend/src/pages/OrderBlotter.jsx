@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Card, Badge } from '../components/ui.jsx'
 import { get, post, ApiError } from '../api/client.js'
+import { amendOrder, cancelOrder, getLots } from '../api/backend.js'
 import { openEventStream } from '../api/eventStream.js'
 
 /** The account a fresh install trades on (seeded by backend migration 004). */
 export const ACCOUNT_ID = 'PAPER-001'
 
-const STATUS_TONE = {
+export const STATUS_TONE = {
   NEW: 'warning',
   PENDING_RISK: 'warning',
   WORKING: 'warning',
@@ -16,7 +17,10 @@ const STATUS_TONE = {
   SETTLED: 'healthy',
   REJECTED: 'alert',
   CANCELLED: 'low',
+  EXPIRED: 'low',
 }
+
+const EVENT_LABEL = { ORDER_AMENDED: 'AMENDED', ORDER_AMEND_REJECTED: 'AMEND REFUSED' }
 
 const STREAM_LABEL = { connecting: 'Connecting…', live: 'Live', reconnecting: 'Reconnecting…' }
 
@@ -99,6 +103,9 @@ export default function OrderBlotter() {
     [selectOrder],
   )
 
+  // The row the stream keeps current, not the copy taken when it was clicked.
+  const current = selected && (orders.find((o) => o.id === selected.id) ?? selected)
+
   return (
     <div className="page">
       <div className="page-head">
@@ -128,6 +135,7 @@ export default function OrderBlotter() {
                 <th>Qty</th>
                 <th>Type</th>
                 <th>Limit</th>
+                <th>In force</th>
                 <th>Filled</th>
                 <th>Status</th>
               </tr>
@@ -148,6 +156,7 @@ export default function OrderBlotter() {
                   <td>{o.quantity}</td>
                   <td>{o.orderType}</td>
                   <td>{price(o.limitPrice)}</td>
+                  <td>{o.timeInForce}</td>
                   <td>{o.filledQuantity}</td>
                   <td>
                     <Badge status={STATUS_TONE[o.status] || 'low'}>{o.status}</Badge>
@@ -159,6 +168,10 @@ export default function OrderBlotter() {
         )}
       </Card>
 
+      {current && ['WORKING', 'PARTIALLY_FILLED'].includes(current.status) && (
+        <ChangeOrder key={`${current.id}-${current.version}`} order={current} onChanged={onSubmitted} />
+      )}
+
       {selected && (
         <Card title={`Lifecycle — ${selected.clientOrderId}`} subtitle="Every state change, from the order_events log">
           {timeline.loading && <p className="empty-state">Loading lifecycle…</p>}
@@ -168,8 +181,10 @@ export default function OrderBlotter() {
               {timeline.events.map((e) => (
                 <li key={e.sequence}>
                   <span className="mono">{new Date(e.occurredAt).toLocaleTimeString()}</span>{' '}
-                  <Badge status={STATUS_TONE[e.toStatus] || 'low'}>{e.toStatus}</Badge>{' '}
+                  <Badge status={STATUS_TONE[e.toStatus] || 'low'}>{EVENT_LABEL[e.eventType] ?? e.toStatus}</Badge>{' '}
                   <span>{e.actor}</span>
+                  {e.payload?.reason && <span> — {e.payload.reason}</span>}
+                  {e.payload?.to && <span> — {e.payload.to.quantity} at {price(e.payload.to.limitPrice)}</span>}
                   {e.payload?.reasons?.length > 0 && <span> — {e.payload.reasons.join('; ')}</span>}
                 </li>
               ))}
@@ -181,11 +196,79 @@ export default function OrderBlotter() {
   )
 }
 
+/** Amend or cancel an open order. */
+function ChangeOrder({ order, onChanged }) {
+  const [form, setForm] = useState({ quantity: String(order.quantity), limitPrice: String(order.limitPrice ?? '') })
+  const [state, setState] = useState({ busy: false, error: null })
+  const isLimit = order.orderType === 'LIMIT'
+  const changed = Number(form.quantity) !== order.quantity || (isLimit && Number(form.limitPrice) !== order.limitPrice)
+
+  async function run(action) {
+    setState({ busy: true, error: null })
+    try {
+      const res = await action()
+      setState({ busy: false, error: null })
+      onChanged(res.order)
+    } catch (err) {
+      setState({ busy: false, error: (err.body?.risk?.reasons ?? [err.message]).join('; ') })
+    }
+  }
+
+  return (
+    <Card
+      title={`Change ${order.clientOrderId}`}
+      subtitle={`${order.filledQuantity} of ${order.quantity} filled${order.expiresAt ? `, lapses ${new Date(order.expiresAt).toLocaleString()}` : ''}`}
+    >
+      <form
+        className="inline-form" aria-label="Change order"
+        onSubmit={(e) => {
+          e.preventDefault()
+          // The version shown here, so a change made elsewhere meanwhile is not overwritten.
+          run(() => amendOrder(order.id, {
+            quantity: Number(form.quantity), ...(isLimit ? { limitPrice: Number(form.limitPrice) } : {}), version: order.version,
+          }))
+        }}
+      >
+        <label>
+          Total quantity
+          <input type="number" min={order.filledQuantity + 1} step="1" value={form.quantity} required
+            onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))} />
+        </label>
+        {isLimit && (
+          <label>
+            Limit price ($)
+            <input type="number" min="0.01" step="0.01" value={form.limitPrice} required
+              onChange={(e) => setForm((f) => ({ ...f, limitPrice: e.target.value }))} />
+          </label>
+        )}
+        <button type="submit" disabled={state.busy || !changed}>Amend order</button>
+        <button type="button" disabled={state.busy} onClick={() => run(() => cancelOrder(order.id))}>Cancel order</button>
+      </form>
+      {state.error && <p className="error-banner" role="alert">{state.error}</p>}
+    </Card>
+  )
+}
+
 function OrderTicket({ onSubmitted }) {
-  const [form, setForm] = useState({ symbol: 'AAPL', side: 'BUY', quantity: '100', orderType: 'LIMIT', limitPrice: '' })
+  const [form, setForm] = useState({ symbol: 'AAPL', side: 'BUY', quantity: '100', orderType: 'LIMIT', limitPrice: '', timeInForce: 'DAY' })
+  const [lots, setLots] = useState({ open: [], chosen: [], error: null })
   const [state, setState] = useState({ submitting: false, error: null, reasons: [] })
 
-  const set = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }))
+  const set = (field) => (e) => {
+    setForm((f) => ({ ...f, [field]: e.target.value }))
+    if (field === 'symbol' || field === 'side') setLots({ open: [], chosen: [], error: null })
+  }
+
+  async function chooseLots() {
+    try {
+      const { lots: open } = await getLots(ACCOUNT_ID, form.symbol.trim().toUpperCase())
+      setLots({ open, chosen: [], error: open.length === 0 ? `No open ${form.symbol.toUpperCase()} lots` : null })
+    } catch (err) {
+      setLots({ open: [], chosen: [], error: err.message })
+    }
+  }
+  const toggleLot = (id) =>
+    setLots((l) => ({ ...l, chosen: l.chosen.includes(id) ? l.chosen.filter((c) => c !== id) : [...l.chosen, id] }))
 
   async function submit(e) {
     e.preventDefault()
@@ -198,9 +281,12 @@ function OrderTicket({ onSubmitted }) {
         side: form.side,
         orderType: form.orderType,
         quantity: Number(form.quantity),
+        timeInForce: form.timeInForce,
+        ...(lots.chosen.length > 0 ? { lotIds: lots.chosen } : {}),
         ...(form.orderType === 'LIMIT' ? { limitPrice: Number(form.limitPrice) } : {}),
       })
       setState({ submitting: false, error: null, reasons: [] })
+      setLots({ open: [], chosen: [], error: null })
       onSubmitted(res.order)
     } catch (err) {
       // A risk rejection still created an order (REJECTED, on record); show it with its reasons.
@@ -214,7 +300,7 @@ function OrderTicket({ onSubmitted }) {
       <form className="inline-form" onSubmit={submit} aria-label="Order ticket">
         <label>
           Symbol
-          <input value={form.symbol} onChange={set('symbol')} required maxLength={20} />
+          <input value={form.symbol} onChange={set('symbol')} required maxLength={32} />
         </label>
         <label>
           Side
@@ -240,10 +326,32 @@ function OrderTicket({ onSubmitted }) {
             <input type="number" min="0.01" step="0.01" value={form.limitPrice} onChange={set('limitPrice')} required />
           </label>
         )}
+        <label>
+          In force
+          <select value={form.timeInForce} onChange={set('timeInForce')}>
+            <option value="DAY">Day: until the close</option>
+            <option value="GTC">Until cancelled (GTC)</option>
+            <option value="IOC">Now, cancel the rest (IOC)</option>
+            <option value="FOK">All now or nothing (FOK)</option>
+          </select>
+        </label>
         <button type="submit" disabled={state.submitting}>
           {state.submitting ? 'Submitting…' : 'Submit order'}
         </button>
       </form>
+      {form.side === 'SELL' && (
+        <div>
+          <button type="button" className="link-button" onClick={chooseLots}>Choose tax lots</button>
+          <span className="form-note"> The oldest are sold first otherwise.</span>
+          {lots.error && <p className="form-note">{lots.error}</p>}
+          {lots.open.map((l) => (
+            <label key={l.id} style={{ display: 'block' }}>
+              <input type="checkbox" checked={lots.chosen.includes(l.id)} onChange={() => toggleLot(l.id)} /> {l.remaining} bought{' '}
+              {l.openedOn}, cost ${l.cost.toFixed(2)}
+            </label>
+          ))}
+        </div>
+      )}
       {state.error && (
         <div className="error-banner" role="alert">
           {state.reasons.length > 1 ? (

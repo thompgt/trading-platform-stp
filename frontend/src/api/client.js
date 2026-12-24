@@ -59,4 +59,5 @@ async function request(path, { method = 'GET', body } = {}) {
 
 export const get = (path) => request(path)
 export const post = (path, body) => request(path, { method: 'POST', body: body ?? {} })
+export const patch = (path, body) => request(path, { method: 'PATCH', body: body ?? {} })
 export const put = (path, body) => request(path, { method: 'PUT', body: body ?? {} })

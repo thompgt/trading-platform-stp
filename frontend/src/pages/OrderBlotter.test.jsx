@@ -7,7 +7,7 @@ import * as stream from '../api/eventStream.js'
 
 vi.mock('../api/client.js', async (importOriginal) => {
   const actual = await importOriginal()
-  return { ...actual, get: vi.fn(), post: vi.fn() }
+  return { ...actual, get: vi.fn(), post: vi.fn(), patch: vi.fn() }
 })
 vi.mock('../api/eventStream.js', () => ({ openEventStream: vi.fn(() => () => {}) }))
 
@@ -94,6 +94,55 @@ describe('OrderBlotter', () => {
     expect((await screen.findAllByText('REJECTED')).length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByRole('row')).toHaveLength(2)
     expect(client.post).toHaveBeenCalledWith('/orders', expect.objectContaining({ accountId: ACCOUNT_ID, limitPrice: 150 }))
+  })
+})
+
+describe('changing an order', () => {
+  const open = (overrides) => {
+    client.get.mockImplementation(async (path) => (path.endsWith('/events') ? { events: [] } : { orders: [order(overrides)] }))
+    render(<OrderBlotter />)
+    return screen.findByText('T-1').then((cell) => userEvent.click(cell))
+  }
+  beforeEach(() => vi.clearAllMocks())
+
+  it('cancels, and offers nothing more once the order is closed', async () => {
+    client.post.mockResolvedValue({ order: order({ status: 'CANCELLED', version: 4 }) })
+    await open()
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel order' }))
+    expect(client.post).toHaveBeenCalledWith('/orders/o-1/cancel', {})
+    expect(await screen.findByText('CANCELLED')).toBeInTheDocument()
+    expect(screen.queryByRole('form', { name: 'Change order' })).not.toBeInTheDocument()
+  })
+
+  it('amends with the version on screen, and shows why a change was refused', async () => {
+    client.patch.mockRejectedValue(new client.ApiError('no', 422, { risk: { reasons: ['Limit $900 is too far', 'Insufficient buying power'] } }))
+    await open()
+    const form = screen.getByRole('form', { name: 'Change order' })
+    expect(within(form).getByRole('button', { name: 'Amend order' })).toBeDisabled()
+    const limit = within(form).getByLabelText(/Limit price/)
+    await userEvent.clear(limit)
+    await userEvent.type(limit, '900')
+    await userEvent.click(within(form).getByRole('button', { name: 'Amend order' }))
+    expect(client.patch).toHaveBeenCalledWith('/orders/o-1', { quantity: 100, limitPrice: 900, version: 3 })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Limit $900 is too far; Insufficient buying power')
+  })
+
+  it('does not offer to change a finished order', async () => {
+    await open({ status: 'SETTLED' })
+    expect(screen.queryByRole('form', { name: 'Change order' })).not.toBeInTheDocument()
+  })
+
+  it('sells the lots that were ticked', async () => {
+    client.get.mockImplementation(async (path) => (path.includes('/lots') ? { lots: [{ id: 'lot-1', remaining: 5, openedOn: '2026-01-05', cost: 50 }] } : { orders: [], events: [] }))
+    client.post.mockResolvedValue({ order: order({ side: 'SELL' }) })
+    render(<OrderBlotter />)
+    const ticket = await screen.findByRole('form', { name: 'Order ticket' })
+    await userEvent.selectOptions(within(ticket).getByLabelText('Side'), 'SELL')
+    await userEvent.selectOptions(within(ticket).getByLabelText('Type'), 'MARKET')
+    await userEvent.click(screen.getByRole('button', { name: 'Choose tax lots' }))
+    await userEvent.click(await screen.findByRole('checkbox'))
+    await userEvent.click(within(ticket).getByRole('button', { name: 'Submit order' }))
+    expect(client.post).toHaveBeenCalledWith('/orders', expect.objectContaining({ lotIds: ['lot-1'], timeInForce: 'DAY' }))
   })
 })
 

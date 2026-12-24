@@ -1,4 +1,4 @@
-import { get, post, put } from './client.js'
+import { get, patch, post, put } from './client.js'
 
 export const getMetricsSummary = () => get('/metrics/summary')
 
@@ -36,3 +36,32 @@ export const askCopilot = (question, facts) => post('/copilot/ask', { question, 
 export const getSessionPerformance = (sessionId) => get(`/simulation/${sessionId}/performance`)
 export const getSessionRisk = (sessionId) => get(`/simulation/${sessionId}/risk`)
 export const getSessionCompliance = (sessionId) => get(`/simulation/${sessionId}/compliance`)
+
+/** A path with the parameters that have a value. */
+const withQuery = (path, params) => {
+  const set = Object.entries(params).filter(([, value]) => value != null && value !== '')
+  return set.length > 0 ? `${path}?${new URLSearchParams(set)}` : path
+}
+
+export const cancelOrder = (id, reason) => post(`/orders/${id}/cancel`, reason ? { reason } : {})
+export const amendOrder = (id, changes) => patch(`/orders/${id}`, changes)
+export const listOrders = (filters) => get(withQuery('/orders', filters))
+
+export const getAccount = (id) => get(`/accounts/${id}`)
+export const setSettlementDays = (id, settlementDays) => patch(`/accounts/${id}`, { settlementDays })
+export const getPerformance = (id, filters = {}) => get(withQuery(`/accounts/${id}/performance`, filters))
+export const getTransfers = (id) => get(`/accounts/${id}/transfers`)
+export const moveCash = (id, transfer) => post(`/accounts/${id}/transfers`, transfer)
+export const getLots = (id, symbol) => get(withQuery(`/accounts/${id}/lots`, { symbol }))
+export const getGains = (id, year) => get(withQuery(`/accounts/${id}/gains`, { year }))
+export const getCorporateActions = (id) => get(`/accounts/${id}/corporate-actions`)
+export const getReconciliations = (id) => get(`/accounts/${id}/reconciliations`)
+
+export const listInstruments = () => get('/instruments')
+export const getInstrument = (symbol) => get(`/instruments/${encodeURIComponent(symbol)}`)
+export const createInstrument = (terms) => post('/instruments', terms)
+
+export const getBreaks = () => get('/ops/breaks')
+export const getDailyRuns = () => get('/ops/daily-runs')
+export const runDailyClose = () => post('/ops/daily-runs')
+export const getAiInteractions = (filters = {}) => get(withQuery('/ai/interactions', filters))
