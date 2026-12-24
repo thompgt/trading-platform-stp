@@ -159,7 +159,7 @@ flowchart TB
     subgraph Data["Storage &amp; upstreams"]
         direction LR
         Duck[("DuckDB<br/>bars table<br/><i>analytical</i>")]
-        PG[("Postgres<br/>orders · executions<br/>order_events<br/><i>transactional</i>")]
+        PG[("Postgres<br/>orders · executions<br/>ledger · positions · breaks<br/><i>transactional</i>")]
         Yahoo["Yahoo Finance"]
     end
 
@@ -180,7 +180,10 @@ flowchart TB
     Rules --> Duck
     TA --> Duck
     Yahoo -->|fetch once| Duck
-    Routes -.->|order domain,<br/>schema only so far| PG
+    Routes -->|orders · breaks · runs| PG
+    PG -->|outbox| Bus["Event bus<br/><i>memory or Kafka</i>"]
+    Bus -->|wakes| Pipe["STP pipeline<br/><i>fill · allocate · settle</i>"]
+    Pipe --> PG
     GenAI -.->|proposals &amp; drafts,<br/>never auto-executed| Routes
     Routes --> Metrics
     Metrics --> Prom
@@ -325,6 +328,8 @@ trading-platform-stp/
 │     │                           ledger.js (double-entry) · calendar.js (T+1 NYSE) · matching.js
 │     │                           enrichment.js · settlement.js (DVP) · positions.js
 │     │                           reconciliation.js · report.js · pdf.js · staticData.js
+│     ├─ pipeline/                stpPipeline.js (events + sweep) · executeOrder.js · settleExecution.js
+│     ├─ stores/                  breaks and settlement runs: Postgres, or memory without it
 │     ├─ simulation/              engine.js (cursor replay) · strategyRunner.js (execution)
 │     ├─ data/marketData.js       Yahoo fetch · DuckDB upsert/load · cached-symbol listing
 │     ├─ db/
@@ -431,7 +436,9 @@ relied on. `POST /api/ops/breaks` records a settlement or reconciliation break a
 remediation from the matching runbook (`agents/rag/runbookIndex.js`); with a Groq key the model
 writes the diagnosis, without one the runbook is returned as is, labelled `source: "runbook"`.
 `POST /api/ops/breaks/:id/decision` approves or rejects it, and the officer who reported a
-break cannot decide it. Nothing is executed either way, and breaks are held in memory only.
+break cannot decide it. Approving executes nothing;
+`POST /api/ops/breaks/:id/retry` then settles the failed fill again. Breaks are stored in Postgres
+(in memory without it).
 The Groq calls
 retry on schema failure and raise `LlmValidationError` → HTTP 502 rather than passing
 malformed output downstream. Every Groq call carries an abort signal
@@ -898,7 +905,7 @@ the corresponding backend agent work.
   planned — see the
   [data sources section of the roadmap](./docs/t0-production-roadmap.md#market-data-sources-and-instrument-scope).
 
-- **Order intake works; execution after it is not wired yet.** `POST /api/orders` validates an
+- **Orders run straight through to settlement.** `POST /api/orders` validates an
   order, runs it through pre-trade risk (buying power net of working buys, no short selling,
   post-trade concentration, judged at the limit price or the last bar's close) and records
   `NEW → PENDING_RISK → WORKING` or `REJECTED` in `order_events` and the outbox, in one
@@ -906,7 +913,15 @@ the corresponding backend agent work.
   `GET /api/orders`, `/api/orders/:id` and `/api/orders/:id/events` read it back, and
   `GET /api/events/stream` pushes each lifecycle event as Server-Sent Events, which the Order
   Blotter page uses to update live (it reads the stream with `fetch`, so it sends the API key
-  like every other call). Working orders are not filled by anything yet. Orders need Postgres and answer 503 without it; a
+  like every other call). The
+  pipeline (`backend/src/pipeline/`) then fills working orders at a simulated venue, allocates
+  the fills, posts each to the double-entry journal at T+0, updates positions, and moves the
+  order to `SETTLED`. Postgres is the work queue and events are only wake-ups: a sweep every
+  5 seconds picks up anything a crash or a lost message left behind, and limit orders waiting
+  for their price. The price is the last bar's close, or the limit when there are no bars; `IOC`
+  and `FOK` orders that cannot trade are cancelled, and `DAY` orders do not expire. A fill the
+  account cannot deliver on raises a break; approve it, fix the cause, then
+  `POST /api/ops/breaks/:id/retry`. Orders need Postgres and answer 503 without it; a
   fresh install has one account, `PAPER-001`, funded by `PAPER_STARTING_CASH`. The Portfolio
   page still renders `frontend/src/data/mockData.js`. Everything else runs with or without
   `DATABASE_URL` set.
@@ -915,8 +930,9 @@ the corresponding backend agent work.
   5-minute data for the same symbol makes the replay mix granularities. Annualized figures
   detect this and fall back to a daily assumption rather than reporting an inflated Sharpe, but
   the price series itself is still mixed. Use one bar size per symbol.
-- Replay sessions and settlement runs live in in-memory stores in the backend process — they
-  don't survive a restart and won't work across multiple instances. Both are bounded by a TTL
+- Replay sessions live in the backend process: they don't survive a restart or work across
+  multiple instances. Settlement runs are stored in Postgres, and only without it are they held
+  the same way. The in-memory stores are bounded by a TTL
   and an entry cap (`SESSION_TTL_MS`/`MAX_SESSIONS`,
   `SETTLEMENT_RUN_TTL_MS`/`MAX_SETTLEMENT_RUNS`) and evict least-recently-used, so an idle
   session or an old run can disappear; `DELETE /api/simulation/:id` and

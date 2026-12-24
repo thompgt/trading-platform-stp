@@ -10,6 +10,8 @@ import { createLogger } from './lib/logger.js'
 import { createEventBus } from './events/eventBus.js'
 import { OutboxRelay } from './events/outboxRelay.js'
 import { TOPICS } from './events/topics.js'
+import { StpPipeline } from './pipeline/stpPipeline.js'
+import { lastClose } from './data/marketData.js'
 
 // Validate everything before opening a file handle or a socket. A misconfigured process that
 // starts and looks healthy is worse than one that refuses to, so this exits non-zero with
@@ -66,6 +68,18 @@ try {
 }
 const relay = pg ? new OutboxRelay({ pg, eventBus, logger }) : null
 relay?.start()
+// Fills accepted orders and settles the fills. Its sweep starts at once, so work a previous
+// process left half done is picked up even if the broker is down.
+const pipeline = pg
+  ? new StpPipeline({
+      pg,
+      eventBus,
+      lastPrice: (symbol) => lastClose(db, symbol),
+      startingCashCents: config.paperStartingCashCents,
+      logger,
+    })
+  : null
+pipeline?.start().catch((err) => logger.error('pipeline could not subscribe; relying on its sweep', { err }))
 logger.info('event bus ready', { type: config.eventBus, outboxRelay: Boolean(relay) })
 
 // Installed before the listener exists: a crash during boot should still close the database.
@@ -78,6 +92,7 @@ const lifecycle = createLifecycle({
   db,
   extraClosers: [
     ...(relay ? [() => relay.stop()] : []),
+    ...(pipeline ? [() => pipeline.stop()] : []),
     () => streamHub?.close(),
     () => eventBus.close(),
     ...(pg ? [() => pg.close()] : []),

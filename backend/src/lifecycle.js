@@ -79,7 +79,7 @@ export function createLifecycle({
     // Every store gets its own try: one refusing to close must not strand the others open,
     // and none of them is worth blocking the exit on — the process is going away, DuckDB
     // recovers its WAL on the next open, and Postgres reclaims a dropped connection.
-    for (const close of [() => db?.close?.(), ...extraClosers]) {
+    for (const close of [...extraClosers, () => db?.close?.()]) {
       try {
         await close()
       } catch (err) {

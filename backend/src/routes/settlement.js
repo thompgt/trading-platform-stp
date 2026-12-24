@@ -6,52 +6,35 @@
  * lives here, so the procedure can be run from a test, a scheduler or a CLI without going
  * through HTTP.
  *
- * Runs are held in memory alongside the replay sessions they came from. A real deployment
- * would persist them — a settlement report is a record with a retention requirement, not a
- * cache entry — but the procedure is deterministic, so a lost run can be recreated exactly
- * by re-posting the same request.
+ * Runs are kept in Postgres. Without one they are held in memory, bounded and lost on restart;
+ * the procedure is deterministic, so a lost run can be recreated by re-posting the request.
  */
 import { Router } from 'express'
 import { randomUUID } from 'node:crypto'
 import { runSettlementProcedure } from '../posttrade/procedure.js'
 import { renderSettlementReport } from '../posttrade/report.js'
 import { getSessionExecutions } from './simulation.js'
-import { ExpiringStore } from '../lib/expiringStore.js'
+import { memoryRunStore, postgresRunStore } from '../stores/settlementRunStore.js'
 import { validate } from '../middleware/validate.js'
 import { settlementRunBody } from '../schemas/requests.js'
-import { badRequest } from '../middleware/errors.js'
+import { badRequest, httpError } from '../middleware/errors.js'
 import {
   settlementProcedureDuration,
   settlementReportsRenderedTotal,
   recordSettlementRun,
 } from '../metrics/registry.js'
 
-// Bounded for the same reason the session store is: a settlement run holds a full ledger,
-// trade list and reconciliation, and an unauthenticated loop on POST /run would otherwise
-// grow the process without limit. A dropped run is recoverable — the procedure is
-// deterministic, so re-posting the same request reproduces it exactly.
-const RUN_TTL_MS = Number(process.env.SETTLEMENT_RUN_TTL_MS ?? 6 * 60 * 60 * 1000)
-const MAX_RUNS = Number(process.env.MAX_SETTLEMENT_RUNS ?? 100)
+export { _resetSettlementRunsForTesting } from '../stores/settlementRunStore.js'
 
-const runs = new ExpiringStore({ ttlMs: RUN_TTL_MS, maxEntries: MAX_RUNS })
-
-/** Test-only: drop every stored run so cases do not observe each other's state. */
-export function _resetSettlementRunsForTesting() {
-  runs.clear()
-}
-
-function getRun(id) {
-  const run = runs.get(id)
-  if (!run) {
-    const err = new Error(`Unknown settlement run: ${id}`)
-    err.status = 404
-    throw err
-  }
-  return run
-}
-
-export function settlementRouter() {
+export function settlementRouter({ pg = null } = {}) {
   const router = Router()
+  const runs = pg ? postgresRunStore(pg) : memoryRunStore()
+
+  async function getRun(id) {
+    const run = await runs.get(id)
+    if (!run) throw httpError(404, `Unknown settlement run: ${id}`)
+    return run
+  }
 
   /**
    * Run the procedure.
@@ -60,7 +43,7 @@ export function settlementRouter() {
    * path either way, which is the point: the paper-trading sandbox settles through exactly
    * the pipeline a live desk would.
    */
-  router.post('/run', validate(settlementRunBody), (req, res, next) => {
+  router.post('/run', validate(settlementRunBody), async (req, res, next) => {
     const {
       sessionId = null,
       symbol: bodySymbol,
@@ -119,43 +102,37 @@ export function settlementRouter() {
     // (STL-{ticker}-{asOf}) collides for two fill batches on the same symbol and date — so
     // the readable part is kept and a random suffix makes it unique per run.
     result.runId = `${result.runId}-${randomUUID().slice(0, 8)}`
-    if (runs.has(result.runId)) {
-      // Not reachable in practice; it is here so a future change that makes ids predictable
-      // fails loudly instead of silently replacing a settlement record.
-      return res.status(409).json({ error: `Settlement run already exists: ${result.runId}` })
+    try {
+      await runs.save({ result, sessionId })
+    } catch (err) {
+      return next(err)
     }
-    runs.set(result.runId, { result, sessionId })
     recordSettlementRun(result.symbol, result)
 
     res.json(result)
   })
 
-  /** Every run held in memory, newest work last — enough to find a run id. */
-  router.get('/runs', (req, res) => {
-    res.json({
-      runs: [...runs].map(([runId, { result, sessionId }]) => ({
-        runId,
-        sessionId,
-        symbol: result.symbol,
-        valuationDate: result.valuationDate,
-        generatedAt: result.generatedAt,
-        summary: result.summary,
-      })),
-    })
+  /** Stored runs, newest work last — enough to find a run id. */
+  router.get('/runs', async (req, res, next) => {
+    try {
+      res.json({ runs: await runs.list() })
+    } catch (err) {
+      next(err)
+    }
   })
 
-  router.get('/:runId', (req, res, next) => {
+  router.get('/:runId', async (req, res, next) => {
     try {
-      res.json(getRun(req.params.runId).result)
+      res.json(await getRun(req.params.runId))
     } catch (err) {
       next(err)
     }
   })
 
   /** The cash ledger, trial balance and account balances — the accounting view. */
-  router.get('/:runId/ledger', (req, res, next) => {
+  router.get('/:runId/ledger', async (req, res, next) => {
     try {
-      const { result } = getRun(req.params.runId)
+      const result = await getRun(req.params.runId)
       res.json({
         runId: result.runId,
         symbol: result.symbol,
@@ -172,9 +149,9 @@ export function settlementRouter() {
   })
 
   /** Everything a human has to look at, in one place — the ops queue. */
-  router.get('/:runId/breaks', (req, res, next) => {
+  router.get('/:runId/breaks', async (req, res, next) => {
     try {
-      const { result } = getRun(req.params.runId)
+      const result = await getRun(req.params.runId)
       res.json({
         runId: result.runId,
         symbol: result.symbol,
@@ -191,9 +168,9 @@ export function settlementRouter() {
   })
 
   /** The settlement report as a PDF. */
-  router.get('/:runId/report.pdf', (req, res, next) => {
+  router.get('/:runId/report.pdf', async (req, res, next) => {
     try {
-      const { result } = getRun(req.params.runId)
+      const result = await getRun(req.params.runId)
       const pdf = renderSettlementReport(result)
       settlementReportsRenderedTotal.inc({ symbol: result.symbol })
 
@@ -207,12 +184,16 @@ export function settlementRouter() {
     }
   })
 
-  /** Drop a run now rather than waiting for its TTL. */
-  router.delete('/:runId', (req, res) => {
-    if (!runs.delete(req.params.runId)) {
-      return res.status(404).json({ error: `Unknown settlement run: ${req.params.runId}` })
+  /** Delete a run. */
+  router.delete('/:runId', async (req, res, next) => {
+    try {
+      if (!(await runs.delete(req.params.runId))) {
+        return res.status(404).json({ error: `Unknown settlement run: ${req.params.runId}` })
+      }
+      return res.json({ runId: req.params.runId, deleted: true })
+    } catch (err) {
+      return next(err)
     }
-    res.json({ runId: req.params.runId, deleted: true })
   })
 
   return router

@@ -1,0 +1,109 @@
+import { TOPICS } from '../events/topics.js'
+import { logger as defaultLogger } from '../lib/logger.js'
+import { pipelineErrorsTotal, pipelineOutcomesTotal } from '../metrics/registry.js'
+import { executeOrder } from './executeOrder.js'
+import { settleExecution } from './settleExecution.js'
+
+const SWEEP_LIMIT = 1000
+
+/**
+ * Carries an accepted order through to settlement with nobody touching it.
+ *
+ * Postgres is the work queue; events are only wake-ups. An event makes the next step start at
+ * once, and a periodic sweep picks up whatever has no event coming: work left by a crash, a
+ * message the broker or a handler dropped, and limit orders waiting for the price to move.
+ * Both steps lock and re-check their row, so an event and a sweep — or two instances — landing
+ * on the same work do it once.
+ */
+export class StpPipeline {
+  constructor({ pg, eventBus, lastPrice, startingCashCents, sweepMs = 5_000, logger = defaultLogger }) {
+    this.pg = pg
+    this.eventBus = eventBus
+    this.deps = { pg, lastPrice, startingCashCents }
+    this.sweepMs = sweepMs
+    this.logger = logger
+    this.running = false
+    this.timer = null
+    this.inFlight = new Set()
+    this.unsubscribers = []
+  }
+
+  async start() {
+    this.running = true
+    this._schedule(0)
+    this.unsubscribers.push(
+      await this.eventBus.subscribe(TOPICS.ORDERS_EVENTS, 'stp-execution', (event) => {
+        if (event.eventType === 'ORDER_WORKING') return this.track(this.execute(event.aggregateId))
+      }),
+      await this.eventBus.subscribe(TOPICS.EXECUTIONS_FILLS, 'stp-settlement', (event) => {
+        if (event.eventType === 'FILL_CAPTURED') return this.track(this.settle(event.payload.fill.id))
+      }),
+    )
+  }
+
+  _schedule(delay) {
+    if (!this.running) return
+    this.timer = setTimeout(async () => {
+      await this.track(this.sweep())
+      this._schedule(this.sweepMs)
+    }, delay)
+  }
+
+  /** Remember work in progress so `stop` can wait for it to commit. */
+  async track(promise) {
+    this.inFlight.add(promise)
+    try {
+      return await promise
+    } finally {
+      this.inFlight.delete(promise)
+    }
+  }
+
+  /** Failures are logged and counted, not thrown: the row is unchanged, so a sweep retries it. */
+  async _step(stage, id, fn) {
+    if (!this.running) return null
+    try {
+      const result = await fn()
+      const outcome = result.outcome ?? result.status.toLowerCase()
+      if (!['skipped', 'resting'].includes(outcome)) pipelineOutcomesTotal.inc({ stage, outcome })
+      return result
+    } catch (err) {
+      pipelineErrorsTotal.inc({ stage })
+      this.logger.error('pipeline step failed; the next sweep retries it', { err, stage, id })
+      return null
+    }
+  }
+
+  execute(orderId) {
+    return this._step('execution', orderId, () => executeOrder(this.deps, orderId))
+  }
+
+  settle(executionId) {
+    return this._step('settlement', executionId, () => settleExecution(this.deps, executionId))
+  }
+
+  async sweep() {
+    try {
+      const orders = await this.pg.query(
+        `SELECT id FROM orders WHERE status = 'WORKING' ORDER BY created_at LIMIT ${SWEEP_LIMIT}`,
+      )
+      for (const { id } of orders) await this.execute(id)
+      const fills = await this.pg.query(
+        `SELECT e.id FROM executions e LEFT JOIN settlements s ON s.execution_id = e.id
+          WHERE s.execution_id IS NULL ORDER BY e.executed_at, e.created_at LIMIT ${SWEEP_LIMIT}`,
+      )
+      for (const { id } of fills) await this.settle(id)
+    } catch (err) {
+      pipelineErrorsTotal.inc({ stage: 'sweep' })
+      this.logger.error('pipeline sweep failed', { err })
+    }
+  }
+
+  async stop() {
+    this.running = false
+    clearTimeout(this.timer)
+    await Promise.allSettled([...this.inFlight])
+    await Promise.all(this.unsubscribers.map((u) => Promise.resolve(u()).catch(() => {})))
+    this.unsubscribers = []
+  }
+}

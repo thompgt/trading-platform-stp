@@ -89,12 +89,12 @@ export function createApp(
   app.use('/api/strategy', rateLimit({ windowMs: 60_000, max: 20 }), strategyRouter())
   app.use('/api/copilot', rateLimit({ windowMs: 60_000, max: 20 }), copilotRouter({ pg }))
   app.use('/api/analytics', analyticsRouter(db))
-  app.use('/api/settlement', settlementRouter())
+  app.use('/api/settlement', settlementRouter({ pg }))
   app.use('/api/orders', ordersRouter({ pg, db, startingCashCents: paperStartingCashCents }))
   const hub = eventBus ? new StreamHub({ eventBus, isDraining, logger }) : null
   app.locals.streamHub = hub
   app.use('/api/events', eventsRouter({ hub }))
-  app.use('/api/ops', rateLimit({ windowMs: 60_000, max: 20 }), opsRouter())
+  app.use('/api/ops', rateLimit({ windowMs: 60_000, max: 20 }), opsRouter({ pg, startingCashCents: paperStartingCashCents }))
 
   // Last-resort handler: never leak stack traces or internals, always return JSON. Routes
   // reach it with next(err) rather than writing their own catch-block response.

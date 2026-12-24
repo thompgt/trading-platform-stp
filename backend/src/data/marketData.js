@@ -141,3 +141,10 @@ export async function listCachedSymbols(db) {
   `)
   return rows.map((r) => ({ ...r, bar_count: Number(r.bar_count) }))
 }
+
+/** The last close held for a symbol, or null when there are no bars for it. */
+export async function lastClose(db, symbol) {
+  if (!db) return null
+  const [bar] = await loadBars(db, symbol, { limit: 1 })
+  return bar?.close ?? null
+}
