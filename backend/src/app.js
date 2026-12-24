@@ -16,6 +16,8 @@ import { httpMetricsMiddleware } from './metrics/httpMetrics.js'
 import { apiKeyAuth } from './middleware/auth.js'
 import { securityHeaders } from './middleware/securityHeaders.js'
 import { rateLimit } from './middleware/rateLimit.js'
+import { openApiRouter } from './openapi.js'
+import { traceRequests } from './tracing.js'
 import { requestLog } from './middleware/requestLog.js'
 import { errorHandler } from './middleware/errors.js'
 import { logger as defaultLogger } from './lib/logger.js'
@@ -63,6 +65,7 @@ export function createApp(
 
   // First in the chain: everything after this point can log against the request's id.
   app.use(requestLog({ logger }))
+  app.use(traceRequests())
   app.use(securityHeaders())
   // An explicit allowlist, not `cors()`. The default is a wildcard, which on an API that
   // proxies a paid LLM key and serves ledgers means any page on the internet can spend the
@@ -76,6 +79,7 @@ export function createApp(
   app.use(httpMetricsMiddleware)
 
   app.use(healthRouter(db, { isDraining, pg }))
+  app.use(openApiRouter())
   app.use(metricsRouter())
 
   // Everything below this line needs the key. The probes and /metrics are listed as public
@@ -89,12 +93,12 @@ export function createApp(
   app.use('/api/strategy', rateLimit({ windowMs: 60_000, max: 20 }), strategyRouter())
   app.use('/api/copilot', rateLimit({ windowMs: 60_000, max: 20 }), copilotRouter({ pg }))
   app.use('/api/analytics', analyticsRouter(db))
-  app.use('/api/settlement', settlementRouter())
+  app.use('/api/settlement', settlementRouter({ pg }))
   app.use('/api/orders', ordersRouter({ pg, db, startingCashCents: paperStartingCashCents }))
   const hub = eventBus ? new StreamHub({ eventBus, isDraining, logger }) : null
   app.locals.streamHub = hub
   app.use('/api/events', eventsRouter({ hub }))
-  app.use('/api/ops', rateLimit({ windowMs: 60_000, max: 20 }), opsRouter())
+  app.use('/api/ops', rateLimit({ windowMs: 60_000, max: 20 }), opsRouter({ pg, startingCashCents: paperStartingCashCents }))
 
   // Last-resort handler: never leak stack traces or internals, always return JSON. Routes
   // reach it with next(err) rather than writing their own catch-block response.

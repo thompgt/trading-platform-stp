@@ -251,3 +251,19 @@ docker exec stp-postgres psql -U stp -d stp -c \
    ```
 3. Never delete a FAILED row to clear the alert: it is the only record that a consumer is
    missing an event.
+
+## PipelineErrors
+
+**What is happening.** Filling an order (`stage="execution"`), settling a fill
+(`stage="settlement"`) or the sweep that finds them (`stage="sweep"`) keeps throwing. Each step is
+one transaction, so nothing is half done, but the order is not moving either.
+
+**Confirm.** The log line `pipeline step failed; the next sweep retries it` carries the `id` and
+the error. What is waiting:
+```sql
+SELECT id, symbol, status, created_at FROM orders WHERE status IN ('WORKING', 'FILLED');
+```
+
+**Do.** Fix the cause named in the error; the next sweep picks the work up by itself. Do not edit
+`settlements` or the journal by hand. A `WORKING` limit order with no error is not stuck: it is
+waiting for its price.

@@ -106,24 +106,23 @@ The foundation everything else stands on. Nothing here is UI work.
 - [x] Schema, first cut (`001_order_domain.sql`): `orders` with optimistic-concurrency
       `version`, `executions` unique per `(venue, venue_exec_id)`, append-only `order_events`,
       and `idempotency_keys` storing the original response body.
-- [ ] Remaining schema: `allocations`, `positions`, `cash_movements`.
-- [ ] Tests and a CI Postgres service — nothing currently covers `db/postgres.js` or
-      `db/migrate.js`, which is the weakest point in the phase.
-- [ ] An explicit order state machine — `NEW → PENDING_RISK → WORKING → PARTIALLY_FILLED →
+- [x] Remaining schema: `allocations`, `positions`, and the journal that cash movements are read from.
+- [x] Tests and a CI Postgres service.
+- [x] An explicit order state machine — `NEW → PENDING_RISK → WORKING → PARTIALLY_FILLED →
       FILLED → ALLOCATED → SETTLED`, plus `REJECTED` and `CANCELLED` — where transitions are
       the only way state changes, illegal transitions throw, and each one appends an event.
-- [ ] Order intake API with **idempotency keys**, so a retried submission cannot double-book.
-- [ ] Optimistic concurrency on every order write.
+- [x] Order intake API with **idempotency keys**, so a retried submission cannot double-book.
+- [x] Optimistic concurrency on every order write.
 
 ### Phase 2 — Straight-through flow, driven by events
 
-- [ ] Pre-trade risk gate on the intake path, reusing `agents/riskEngine.js`.
-- [ ] A simulated execution venue that fills working orders against replayed bars, emitting
+- [x] Pre-trade risk gate on the intake path, reusing `agents/riskEngine.js`.
+- [x] A simulated execution venue that fills working orders against replayed bars, emitting
       partial fills — so the blotter shows real movement.
-- [ ] Wire the existing post-trade procedure to run **per trade, on settlement date**, rather
+- [x] Run settlement **per trade, on settlement date**, rather
       than as a batch over supplied fills. T+0 means same-day, with intraday cash and
       securities availability checked before the instruction goes out.
-- [ ] Fails handling and the exception queue as first-class, queryable state.
+- [x] Fails handling and the exception queue as first-class, queryable state.
 
 ### Phase 3 — Real-time UI on real data
 

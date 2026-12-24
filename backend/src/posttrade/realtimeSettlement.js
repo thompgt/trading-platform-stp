@@ -7,6 +7,30 @@ import { TOPICS, createEventEnvelope } from '../events/topics.js'
 export const BROKER_COMMISSION_RATE = 0.0005
 
 /**
+ * The double-entry lines for one fill settling delivery-versus-payment, on the chart of
+ * accounts in ledger.js. A sale takes the shares off the books at `costCents` and books the
+ * difference from the proceeds as realised P&L; without a cost it assumes they were carried at
+ * the sale price.
+ */
+export function settlementLines({ side, notionalCents, feeCents, costCents = notionalCents }) {
+  const debit = (account, cents) => ({ account, debitCents: cents, creditCents: 0 })
+  const credit = (account, cents) => ({ account, debitCents: 0, creditCents: cents })
+  const fee = debit(ACCOUNTS.COMMISSION_EXPENSE, feeCents)
+  const pnl = notionalCents - costCents
+  const lines =
+    side === 'BUY'
+      ? [debit(ACCOUNTS.SECURITIES, notionalCents), fee, credit(ACCOUNTS.CASH, notionalCents + feeCents)]
+      : [
+          debit(ACCOUNTS.CASH, notionalCents - feeCents),
+          fee,
+          credit(ACCOUNTS.SECURITIES, costCents),
+          pnl >= 0 ? credit(ACCOUNTS.REALISED_PNL, pnl) : debit(ACCOUNTS.REALISED_PNL, -pnl),
+        ]
+  // The journal refuses a line that moves nothing.
+  return lines.filter((l) => l.debitCents > 0 || l.creditCents > 0)
+}
+
+/**
  * Process a single execution fill in real-time, enforcing continuous DVP settlement.
  *
  * @param {object} fill - Execution fill record
@@ -71,23 +95,7 @@ export async function processRealtimeSettlement(
   // Double-entry lines for delivery-versus-payment, posted to the chart of accounts in
   // ledger.js (the same codes migrations/003 seeds into ledger_accounts).
   const entryId = crypto.randomUUID()
-  const lines = []
-
-  if (side === 'BUY') {
-    // Debit Securities Inventory, Credit Cash
-    lines.push({ account: ACCOUNTS.SECURITIES, debitCents: notional, creditCents: 0 })
-    if (feeCents > 0) {
-      lines.push({ account: ACCOUNTS.COMMISSION_EXPENSE, debitCents: feeCents, creditCents: 0 })
-    }
-    lines.push({ account: ACCOUNTS.CASH, debitCents: 0, creditCents: netCashCents })
-  } else {
-    // Sell: Debit Cash, Credit Securities Inventory
-    lines.push({ account: ACCOUNTS.CASH, debitCents: netCashCents, creditCents: 0 })
-    if (feeCents > 0) {
-      lines.push({ account: ACCOUNTS.COMMISSION_EXPENSE, debitCents: feeCents, creditCents: 0 })
-    }
-    lines.push({ account: ACCOUNTS.SECURITIES, debitCents: 0, creditCents: notional })
-  }
+  const lines = settlementLines({ side, notionalCents: notional, feeCents })
 
   // Verify Trial Balance Invariant: Total Debits == Total Credits
   const totalDebits = lines.reduce((s, l) => s + l.debitCents, 0)

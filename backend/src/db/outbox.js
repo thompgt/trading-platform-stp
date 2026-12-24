@@ -1,4 +1,5 @@
 import { createEventEnvelope } from '../events/topics.js'
+import { traceCarrier } from '../tracing.js'
 
 /**
  * Write an event to the transactional outbox, inside the caller's transaction.
@@ -34,7 +35,8 @@ export async function insertOutboxEvent(
     aggregateType,
     aggregateId,
     payload,
-    metadata,
+    // Lets whoever handles the event continue the trace that caused it.
+    metadata: { ...traceCarrier(), ...metadata },
   })
 
   const rows = await tx.query(

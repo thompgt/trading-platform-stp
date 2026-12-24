@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { validate } from '../middleware/validate.js'
 import { httpError } from '../middleware/errors.js'
 import { createOrderBody, listOrdersQuery, orderIdParam } from '../schemas/requests.js'
-import { loadBars } from '../data/marketData.js'
+import { lastClose } from '../data/marketData.js'
 import { ACCOUNTS } from '../posttrade/ledger.js'
 import { evaluatePreTrade } from '../orders/preTradeRisk.js'
 import { recordOrderEvent, transitionOrder } from '../orders/stateMachine.js'
@@ -247,8 +247,8 @@ async function submitOrder(tx, { order, idempotencyKey, requestHash, referencePr
  * What the account can still spend and sell.
  *
  * Cash is the paper starting capital plus the account's posted cash movements (ledger
- * account 1000), less what its working limit buys have reserved. Shares are its position
- * less what its working sells have reserved. Working market orders reserve nothing: they
+ * account 1000), less what its working limit buys have reserved and what its filled but not yet
+ * settled buys will cost. Shares are its position less working and unsettled sells. Working market orders reserve nothing: they
  * carry no price to reserve at, and the venue fills them at once.
  */
 async function accountExposure(tx, accountId, symbol, startingCashCents) {
@@ -263,19 +263,25 @@ async function accountExposure(tx, accountId, symbol, startingCashCents) {
        COALESCE((SELECT quantity FROM positions WHERE account_id = $1 AND symbol = $2), 0) AS position_qty,
        COALESCE((SELECT sum(quantity - filled_quantity) FROM orders
                   WHERE account_id = $1 AND symbol = $2 AND side = 'SELL'
-                    AND status IN ('WORKING', 'PARTIALLY_FILLED')), 0) AS reserved_qty`,
+                    AND status IN ('WORKING', 'PARTIALLY_FILLED')), 0) AS reserved_qty,
+       COALESCE(sum(round(u.quantity * u.price / 10000.0) + u.fee_cents)
+                  FILTER (WHERE u.side = 'BUY'), 0)::bigint AS unsettled_cash_cents,
+       COALESCE(sum(u.quantity) FILTER (WHERE u.side = 'SELL' AND u.symbol = $2), 0) AS unsettled_qty
+      FROM (SELECT e.quantity, e.price, e.fee_cents, o.side, o.symbol
+              FROM executions e
+              JOIN orders o ON o.id = e.order_id
+              LEFT JOIN settlements s ON s.execution_id = e.id
+             WHERE o.account_id = $1 AND s.status IS DISTINCT FROM 'SETTLED') u`,
     [accountId, symbol, ACCOUNTS.CASH],
   )
   return {
-    availableCashCents: startingCashCents + Number(row.ledger_cash_cents) - Number(row.reserved_cash_cents),
-    availableQty: Number(row.position_qty) - Number(row.reserved_qty),
+    availableCashCents:
+      startingCashCents +
+      Number(row.ledger_cash_cents) -
+      Number(row.reserved_cash_cents) -
+      Number(row.unsettled_cash_cents),
+    availableQty: Number(row.position_qty) - Number(row.reserved_qty) - Number(row.unsettled_qty),
   }
-}
-
-async function lastClose(db, symbol) {
-  if (!db) return null
-  const [bar] = await loadBars(db, symbol, { limit: 1 })
-  return bar?.close ?? null
 }
 
 function parseOrderId(params) {

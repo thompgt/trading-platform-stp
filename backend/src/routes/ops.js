@@ -4,9 +4,8 @@ import { diagnoseOpsBreak } from '../agents/opsAgent.js'
 import { LlmValidationError, LlmTimeoutError } from '../agents/llmJson.js'
 import { validate } from '../middleware/validate.js'
 import { httpError } from '../middleware/errors.js'
-
-/** Breaks held at once. Past this the oldest decided one is forgotten; pending ones never are. */
-const MAX_BREAKS = 1000
+import { memoryBreakStore, postgresBreakStore } from '../stores/breakStore.js'
+import { settleExecution } from '../pipeline/settleExecution.js'
 
 const id = z.string().trim().min(1).max(100)
 
@@ -31,29 +30,29 @@ export const decideBreakBody = z.object({
  * `/api/ops`: settlement and reconciliation breaks, each diagnosed against the runbooks and
  * held for a maker-checker decision.
  *
- * Nothing here executes a remediation. Approving records that a human accepted the proposed
- * action; carrying it out is still that human's job. Breaks live in this process's memory
- * and are lost on restart (persisting them is Phase 6 work).
+ * Approving executes nothing: it records that a human accepted the proposed action, and
+ * carrying it out is still that human's job. Once done, `/breaks/:id/retry` settles the failed
+ * fill again. Breaks live in Postgres, or in this process's memory when there is none.
  */
-export function opsRouter() {
+export function opsRouter({ pg = null, startingCashCents = 0 } = {}) {
   const router = Router()
-  const breaks = new Map()
+  const breaks = pg ? postgresBreakStore(pg) : memoryBreakStore()
 
-  router.get('/breaks', (req, res) => {
-    res.json({ breaks: [...breaks.values()].reverse() })
+  router.get('/breaks', async (req, res, next) => {
+    try {
+      res.json({ breaks: await breaks.list() })
+    } catch (err) {
+      next(err)
+    }
   })
 
   router.post('/breaks', validate(reportBreakBody), async (req, res, next) => {
     const reported = req.body
     try {
-      if (breaks.has(reported.id)) {
-        throw httpError(409, `Break ${reported.id} was already reported`, { kind: 'duplicate_break' })
-      }
-      makeRoom(breaks)
+      // Checked first so a duplicate does not cost a model call; `create` checks again.
+      await breaks.assertNew(reported.id)
       const diagnosis = await diagnoseOpsBreak(reported)
-      const record = { ...reported, diagnosis, status: 'PENDING_APPROVAL', reportedAt: new Date().toISOString() }
-      breaks.set(reported.id, record)
-      res.status(201).json(record)
+      res.status(201).json(await breaks.create({ ...reported, diagnosis }))
     } catch (err) {
       if (err instanceof LlmTimeoutError) return res.status(504).json({ error: err.message, kind: 'llm_timeout' })
       if (err instanceof LlmValidationError) {
@@ -63,42 +62,29 @@ export function opsRouter() {
     }
   })
 
-  router.post('/breaks/:id/decision', validate(decideBreakBody), (req, res, next) => {
+  router.post('/breaks/:id/decision', validate(decideBreakBody), async (req, res, next) => {
     try {
-      const record = breaks.get(req.params.id)
-      if (!record) throw httpError(404, `No break with id ${req.params.id}`, { kind: 'not_found' })
-      if (record.status !== 'PENDING_APPROVAL') {
-        throw httpError(409, `Break ${record.id} was already ${record.status.toLowerCase()}`, { kind: 'already_decided' })
+      res.json(await breaks.decide(req.params.id, req.body))
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.post('/breaks/:id/retry', async (req, res, next) => {
+    try {
+      const record = await breaks.get(req.params.id)
+      if (!record.executionId) {
+        throw httpError(409, `Break ${record.id} has no failed settlement to retry`, { kind: 'not_retryable' })
       }
-      const { decision, officerId, notes } = req.body
-      // Maker-checker: whoever reported the break cannot also sign it off.
-      if (officerId === record.reportedBy) {
-        throw httpError(403, 'The officer who reported a break cannot decide it', { kind: 'same_maker_checker' })
+      if (record.status !== 'APPROVED') {
+        throw httpError(409, `Break ${record.id} must be approved before a retry`, { kind: 'not_approved' })
       }
-      record.status = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED'
-      record.decision = {
-        decision,
-        decidedBy: officerId,
-        action: record.diagnosis.proposedAction,
-        notes,
-        decidedAt: new Date().toISOString(),
-      }
-      res.json(record)
+      const { status } = await settleExecution({ pg, startingCashCents }, record.executionId, { retry: true })
+      res.json({ settlement: status, break: await breaks.get(record.id) })
     } catch (err) {
       next(err)
     }
   })
 
   return router
-}
-
-function makeRoom(breaks) {
-  if (breaks.size < MAX_BREAKS) return
-  for (const [key, b] of breaks) {
-    if (b.status !== 'PENDING_APPROVAL') {
-      breaks.delete(key)
-      return
-    }
-  }
-  throw httpError(429, `${MAX_BREAKS} breaks are awaiting a decision; decide some first`, { kind: 'capacity' })
 }

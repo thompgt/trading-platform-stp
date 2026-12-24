@@ -162,3 +162,15 @@ groups:
             it. The order it describes is in the database; downstream state is now missing a
             step for it.
           runbook: 'docs/runbook.md#outboxeventsfailed'
+
+      - alert: PipelineErrors
+        expr: sum by (stage) (increase(stp_pipeline_errors_total[10m])) > 10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Orders are stuck: the {{ $labels.stage }} step keeps failing'
+          description: >-
+            A failed step is retried on every sweep, so a steady error count means the same
+            order or fill is failing over and over rather than one that recovered.
+          runbook: 'docs/runbook.md#pipelineerrors'

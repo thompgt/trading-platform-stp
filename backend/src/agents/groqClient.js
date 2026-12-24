@@ -15,7 +15,7 @@ export function getGroqClient() {
 }
 
 export function getGroqModel() {
-  return process.env.GROQ_MODEL || 'llama-3.3-70b-versatile'
+  return process.env.GROQ_MODEL || 'openai/gpt-oss-120b'
 }
 
 /** Reset the cached client — used by tests that inject a fake client. */

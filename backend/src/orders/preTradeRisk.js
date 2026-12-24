@@ -44,6 +44,8 @@ export function evaluatePreTrade(
 
   const notional = notionalCents(quantity, price)
   const reasons = []
+  // A fill has to be worth at least a cent, or there is nothing to post to the ledger.
+  if (price < 0.01) reasons.push(`Price ${price} is below the $0.01 minimum`)
 
   if (side === 'BUY') {
     const required = notional + applyRate(notional, BROKER_COMMISSION_RATE)

@@ -34,7 +34,7 @@ export async function simulateVenueExecution(
     const { selectedVenue } = selectOptimalVenue(slice, benchmarkPrice)
     const id = randomUUID()
 
-    let price = Number((benchmarkPrice * (1 + (random() - 0.5) * PRICE_BAND)).toFixed(2))
+    let price = Math.max(0.01, Number((benchmarkPrice * (1 + (random() - 0.5) * PRICE_BAND)).toFixed(2)))
     if (order.limitPrice != null) {
       price = order.side === 'BUY' ? Math.min(price, order.limitPrice) : Math.max(price, order.limitPrice)
     }

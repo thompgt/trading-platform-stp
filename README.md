@@ -90,7 +90,7 @@ README describes what is actually built and running.
   jump-to-date / reset), re-running the strategy from bar zero on every action
 
 **Gen-AI engineering**
-- **Groq** (`llama-3.3-70b-versatile` by default) behind a shared JSON-mode call wrapper
+- **Groq** (`openai/gpt-oss-120b` by default) behind a shared JSON-mode call wrapper
 - **`zod` on both sides of the boundary**: every request body is parsed by a schema in one
   middleware (`middleware/validate.js`, `schemas/requests.js`) before a handler sees it, and
   every LLM response is parsed before a caller does
@@ -159,7 +159,7 @@ flowchart TB
     subgraph Data["Storage &amp; upstreams"]
         direction LR
         Duck[("DuckDB<br/>bars table<br/><i>analytical</i>")]
-        PG[("Postgres<br/>orders · executions<br/>order_events<br/><i>transactional</i>")]
+        PG[("Postgres<br/>orders · executions<br/>ledger · positions · breaks<br/><i>transactional</i>")]
         Yahoo["Yahoo Finance"]
     end
 
@@ -180,7 +180,10 @@ flowchart TB
     Rules --> Duck
     TA --> Duck
     Yahoo -->|fetch once| Duck
-    Routes -.->|order domain,<br/>schema only so far| PG
+    Routes -->|orders · breaks · runs| PG
+    PG -->|outbox| Bus["Event bus<br/><i>memory or Kafka</i>"]
+    Bus -->|wakes| Pipe["STP pipeline<br/><i>fill · allocate · settle</i>"]
+    Pipe --> PG
     GenAI -.->|proposals &amp; drafts,<br/>never auto-executed| Routes
     Routes --> Metrics
     Metrics --> Prom
@@ -325,6 +328,8 @@ trading-platform-stp/
 │     │                           ledger.js (double-entry) · calendar.js (T+1 NYSE) · matching.js
 │     │                           enrichment.js · settlement.js (DVP) · positions.js
 │     │                           reconciliation.js · report.js · pdf.js · staticData.js
+│     ├─ pipeline/                stpPipeline.js (events + sweep) · executeOrder.js · settleExecution.js
+│     ├─ stores/                  breaks and settlement runs: Postgres, or memory without it
 │     ├─ simulation/              engine.js (cursor replay) · strategyRunner.js (execution)
 │     ├─ data/marketData.js       Yahoo fetch · DuckDB upsert/load · cached-symbol listing
 │     ├─ db/
@@ -431,7 +436,9 @@ relied on. `POST /api/ops/breaks` records a settlement or reconciliation break a
 remediation from the matching runbook (`agents/rag/runbookIndex.js`); with a Groq key the model
 writes the diagnosis, without one the runbook is returned as is, labelled `source: "runbook"`.
 `POST /api/ops/breaks/:id/decision` approves or rejects it, and the officer who reported a
-break cannot decide it. Nothing is executed either way, and breaks are held in memory only.
+break cannot decide it. Approving executes nothing;
+`POST /api/ops/breaks/:id/retry` then settles the failed fill again. Breaks are stored in Postgres
+(in memory without it).
 The Groq calls
 retry on schema failure and raise `LlmValidationError` → HTTP 502 rather than passing
 malformed output downstream. Every Groq call carries an abort signal
@@ -518,7 +525,7 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | Variable | Where | Default | Purpose |
 |---|---|---|---|
 | `GROQ_API_KEY` | `backend/.env` | — | Required only for the gen-AI agents |
-| `GROQ_MODEL` | `backend/.env` | `llama-3.3-70b-versatile` | Groq model id |
+| `GROQ_MODEL` | `backend/.env` | `openai/gpt-oss-120b` | Groq model id |
 | `LLM_REQUEST_TIMEOUT_MS` | backend env | `20000` | Abort a single Groq request past this |
 | `LLM_DEADLINE_MS` | backend env | `45000` | Ceiling on all attempts together → HTTP 504 |
 | `API_KEY` | `backend/.env` | generated at boot | Shared key required on every `/api` route |
@@ -536,6 +543,8 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `PORT` | backend env | `4000` | API + `/metrics` port |
 | `DUCKDB_PATH` | backend env | `./data/market.duckdb` | Bar cache file |
 | `DATABASE_URL` | `backend/.env` | — | Postgres for the order domain; optional in dev, **required in production** |
+| `ARCHIVE_DIR` | backend env | `./data/archive` | Where `npm run archive` writes Parquet files |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | backend env | — | OTLP/HTTP address traces are sent to; unset, nothing is traced |
 | `PG_POOL_MAX` | backend env | `10` | Postgres pool size |
 | `PAPER_STARTING_CASH` | backend env | `1000000` | Paper capital each account starts with, in whole dollars |
 | `EVENT_BUS` | backend env | `memory` | Where committed outbox events are published: `memory` (this process) or `kafka` |
@@ -559,6 +568,36 @@ way: a value that is not a parseable `postgres://` URL is refused, and an *absen
 hard failure in production only — booting a production process whose order routes 503 on every
 call is not a state worth starting into, while running without the order domain is a supported
 development mode.
+
+### Parquet archive
+
+`npm run archive` (in `backend/`) exports the append-only tables from Postgres to Parquet: order
+events, executions and journal lines, one file per dataset per UTC day. It covers yesterday and
+today unless given `-- --from 2026-12-01 --to 2026-12-24`, and re-running a day replaces its
+file. Schedule it with cron or Task Scheduler if you want it daily. Money stays in integer cents,
+so totals match the ledger exactly:
+
+```sql
+-- in DuckDB, from backend/
+SELECT dt, ledger_code, sum(debit_cents - credit_cents) / 100.0 AS net
+  FROM read_parquet('data/archive/journal_lines/*/*.parquet', hive_partitioning = true)
+ GROUP BY ALL ORDER BY ALL;
+```
+
+### API description
+
+`GET /api/openapi.json` serves an OpenAPI 3.1 document, without a key. Request shapes are generated
+from the zod schemas that validate them, and a test fails if a route is added without being
+described. Import the URL into Postman, Insomnia, Bruno or any OpenAPI viewer or client generator.
+
+### Tracing
+
+With `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`, the backend sends OpenTelemetry traces to
+any OTLP collector there, such as [Jaeger](https://www.jaegertracing.io/download/), which is free
+and runs as a single binary (UI on port 16686). One trace follows an order from the request through
+risk, every fill and settlement, with its SQL statements: the trace context travels in the outbox
+event, so the link survives the event bus. LLM calls are traced too, without their prompts. Work
+picked up by the recovery sweep instead of an event is not traced.
 
 ### Schema migrations
 
@@ -777,7 +816,7 @@ cd frontend && npm run lint
 
 The SQL in the order domain can only be checked against a real database, so those suites live
 in `backend/test/db/`, run against a throwaway Postgres, and are **skipped unless
-`TEST_DATABASE_URL` is set**. CI runs unit tests only, so this is a local gate:
+`TEST_DATABASE_URL` is set**. CI sets it, against a Postgres service container. Locally:
 
 ```bash
 docker run -d --name stp-pg-test -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine
@@ -794,9 +833,8 @@ enforced, not just intended: both suites load a setup file
 (`backend/test/setup/noExternalNetwork.js`, `frontend/src/test/noExternalNetwork.js`) that
 refuses any TCP connection to a host other than this machine, `fetch` included. CI has no
 deploy, publish or release step, and its token is read-only (`permissions: contents: read`). The
-Postgres layer is the one part not covered: there is no service container in CI and no suite
-over `db/postgres.js` or `db/migrate.js` yet, so the migration runner is currently verified by
-running it, not by a test. That is the next thing to close.
+backend job runs a Postgres 17 service container, so the order, ledger, settlement and
+migration SQL is tested against a real database on every pull request.
 
 Backend coverage: DuckDB bar storage round-trip, the replay engine (step/rewind/jump-to-date,
 including resimulating from a rewound point), the Groq agents (invalid JSON is retried and, if
@@ -899,7 +937,7 @@ the corresponding backend agent work.
   planned — see the
   [data sources section of the roadmap](./docs/t0-production-roadmap.md#market-data-sources-and-instrument-scope).
 
-- **Order intake works; execution after it is not wired yet.** `POST /api/orders` validates an
+- **Orders run straight through to settlement.** `POST /api/orders` validates an
   order, runs it through pre-trade risk (buying power net of working buys, no short selling,
   post-trade concentration, judged at the limit price or the last bar's close) and records
   `NEW → PENDING_RISK → WORKING` or `REJECTED` in `order_events` and the outbox, in one
@@ -907,7 +945,15 @@ the corresponding backend agent work.
   `GET /api/orders`, `/api/orders/:id` and `/api/orders/:id/events` read it back, and
   `GET /api/events/stream` pushes each lifecycle event as Server-Sent Events, which the Order
   Blotter page uses to update live (it reads the stream with `fetch`, so it sends the API key
-  like every other call). Working orders are not filled by anything yet. Orders need Postgres and answer 503 without it; a
+  like every other call). The
+  pipeline (`backend/src/pipeline/`) then fills working orders at a simulated venue, allocates
+  the fills, posts each to the double-entry journal at T+0, updates positions, and moves the
+  order to `SETTLED`. Postgres is the work queue and events are only wake-ups: a sweep every
+  5 seconds picks up anything a crash or a lost message left behind, and limit orders waiting
+  for their price. The price is the last bar's close, or the limit when there are no bars; `IOC`
+  and `FOK` orders that cannot trade are cancelled, and `DAY` orders do not expire. A fill the
+  account cannot deliver on raises a break; approve it, fix the cause, then
+  `POST /api/ops/breaks/:id/retry`. Orders need Postgres and answer 503 without it; a
   fresh install has one account, `PAPER-001`, funded by `PAPER_STARTING_CASH`. The Portfolio
   page still renders `frontend/src/data/mockData.js`. Everything else runs with or without
   `DATABASE_URL` set.
@@ -916,8 +962,9 @@ the corresponding backend agent work.
   5-minute data for the same symbol makes the replay mix granularities. Annualized figures
   detect this and fall back to a daily assumption rather than reporting an inflated Sharpe, but
   the price series itself is still mixed. Use one bar size per symbol.
-- Replay sessions and settlement runs live in in-memory stores in the backend process — they
-  don't survive a restart and won't work across multiple instances. Both are bounded by a TTL
+- Replay sessions live in the backend process: they don't survive a restart or work across
+  multiple instances. Settlement runs are stored in Postgres, and only without it are they held
+  the same way. The in-memory stores are bounded by a TTL
   and an entry cap (`SESSION_TTL_MS`/`MAX_SESSIONS`,
   `SETTLEMENT_RUN_TTL_MS`/`MAX_SETTLEMENT_RUNS`) and evict least-recently-used, so an idle
   session or an old run can disappear; `DELETE /api/simulation/:id` and

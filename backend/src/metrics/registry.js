@@ -117,6 +117,20 @@ export const outboxPublishedTotal = new Counter({
   registers: [register],
 })
 
+export const pipelineOutcomesTotal = new Counter({
+  name: 'stp_pipeline_outcomes_total',
+  help: 'Orders executed and fills settled by the straight-through pipeline, by stage and outcome',
+  labelNames: ['stage', 'outcome'],
+  registers: [register],
+})
+
+export const pipelineErrorsTotal = new Counter({
+  name: 'stp_pipeline_errors_total',
+  help: 'Pipeline steps that threw and were left for the next sweep, by stage',
+  labelNames: ['stage'],
+  registers: [register],
+})
+
 export const marketDataFetchDuration = new Histogram({
   name: 'stp_market_data_fetch_duration_seconds',
   help: 'Upstream Yahoo Finance fetch latency in seconds',

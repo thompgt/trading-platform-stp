@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import { withSpan } from '../tracing.js'
 import { getGroqClient, getGroqModel } from './groqClient.js'
 import {
   llmRequestsTotal,
@@ -35,7 +37,16 @@ export const DEFAULT_DEADLINE_MS = Number(process.env.LLM_DEADLINE_MS ?? 45_000)
  * a zod schema, and retry (with the validation error fed back to the model) if it doesn't
  * validate. Never returns unvalidated data — callers can trust the shape of the result.
  */
-export async function callGroqForJson({
+export function callGroqForJson(request) {
+  const attributes = { 'gen_ai.request.model': getGroqModel(), 'stp.agent': request.agent ?? 'unknown' }
+  return withSpan('llm chat', { attributes }, async (span) => {
+    const result = await requestJson(request)
+    span.setAttribute('stp.llm.attempts', result.attempts)
+    return result
+  })
+}
+
+async function requestJson({
   systemPrompt,
   userPrompt,
   schema,
@@ -52,7 +63,7 @@ export async function callGroqForJson({
   const endTimer = llmRequestDuration.startTimer({ agent })
 
   const messages = [
-    { role: 'system', content: `${systemPrompt}\n\nRespond with a single JSON object only, no prose, no markdown fences.` },
+    { role: 'system', content: `${systemPrompt}\n\nRespond with a single JSON object only, no prose, no markdown fences. It must match this JSON Schema, with these exact field names:\n${JSON.stringify(z.toJSONSchema(schema, { unrepresentable: 'any' }))}` },
     { role: 'user', content: userPrompt },
   ]
 
