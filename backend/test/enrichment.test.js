@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { enrichTrades, enrichTrade, computeFees } from '../src/posttrade/enrichment.js'
+import { enrichTrades, enrichTrade } from '../src/posttrade/enrichment.js'
+import { computeFees } from '../src/posttrade/fees.js'
 
 // Sized so the per-share commission clears the $1.00 per-trade floor — a 100-share ticket
 // pays the minimum, which would hide the rate.

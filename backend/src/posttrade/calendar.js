@@ -33,6 +33,58 @@ export function isBusinessDay(date) {
   return !holidaySet(day.getUTCFullYear()).has(isoDate(day))
 }
 
+const EASTERN = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/New_York', hourCycle: 'h23',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+})
+
+/** The date in New York, as `YYYY-MM-DD`. */
+export function marketDate(instant = new Date()) {
+  return EASTERN.format(instant).slice(0, 10)
+}
+
+/** The business day a trade made at this instant belongs to: the next one, at a weekend. */
+export function tradeDateOf(instant = new Date()) {
+  return isoDate(nextBusinessDay(marketDate(instant)))
+}
+
+/** Sessions that end at 13:00: the day after Thanksgiving, Christmas Eve and July 3rd. */
+export function isEarlyClose(date) {
+  const day = startOfUtcDay(date)
+  if (!isBusinessDay(day)) return false
+  const monthDay = isoDate(day).slice(5)
+  if (monthDay === '12-24' || monthDay === '07-03') return true
+  return isoDate(day) === isoDate(new Date(nthWeekday(day.getUTCFullYear(), 10, 4, 4).getTime() + MS_PER_DAY))
+}
+
+/** The instant a business day's session closes. Futures trade on until 17:00. */
+export function sessionClose(date, assetClass = 'EQUITY') {
+  const day = isoDate(date)
+  const hour = isEarlyClose(day) ? 13 : assetClass === 'FUTURE' ? 17 : 16
+  // New York is four or five hours behind UTC; whichever gives the wanted hour there is right.
+  for (const offset of [4, 5]) {
+    const instant = new Date(`${day}T${String(hour + offset).padStart(2, '0')}:00:00Z`)
+    if (Number(EASTERN.formatToParts(instant).find((p) => p.type === 'hour').value) === hour) return instant
+  }
+  throw new Error(`No session close found for ${day}`)
+}
+
+/** The first session close after an instant: when a DAY order placed then expires. */
+export function nextSessionClose(instant = new Date(), assetClass = 'EQUITY') {
+  let day = nextBusinessDay(marketDate(instant))
+  if (sessionClose(day, assetClass) <= instant) day = addBusinessDays(day, 1)
+  return sessionClose(day, assetClass)
+}
+
+/** The last business day whose session had closed at least `delayMs` before an instant. */
+export function lastClosedSession(instant = new Date(), delayMs = 0) {
+  let day = marketDate(instant)
+  if (!isBusinessDay(day) || sessionClose(day, 'FUTURE').getTime() + delayMs > instant.getTime()) {
+    day = isoDate(addBusinessDays(day, -1))
+  }
+  return day
+}
+
 /** The next business day on or after the given date (a no-op if it is already one). */
 export function nextBusinessDay(date) {
   let cursor = startOfUtcDay(date)

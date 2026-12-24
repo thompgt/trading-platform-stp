@@ -36,6 +36,11 @@ export function notionalCents(qty, price) {
   return roundHalfUp(scale(qty * price))
 }
 
+/** Value in cents of `quantity` contracts of `multiplier` units each, signed like the quantity. */
+export function valueCents(quantity, price, multiplier = 1) {
+  return roundHalfUp(scale(quantity * price * multiplier))
+}
+
 /**
  * Multiply by 100 and collapse binary representation error before rounding.
  *

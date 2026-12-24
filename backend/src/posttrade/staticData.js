@@ -90,6 +90,11 @@ export const FEE_SCHEDULE = {
   /** FINRA Trading Activity Fee — sells only, per share, capped per trade. */
   tafPerShare: 0.000166,
   tafMaximum: 8.3,
+  /** Contracts are charged each, with no minimum. */
+  commissionPerContract: { OPTION: 0.65, FUTURE: 2.25 },
+  tafPerContract: 0.00279,
+  /** Over-the-counter contracts are charged on notional. */
+  commissionRate: { FORWARD: 0.0005, CFD: 0.0005 },
 }
 
 /** Market/venue defaults. Every fill in the replay is a single-venue lit execution. */
