@@ -131,13 +131,12 @@ README describes what is actually built and running.
 flowchart TB
     subgraph UI["Frontend — Vite + React 19 SPA"]
         direction LR
-        LivePages["Paper Trading · Risk &amp; Compliance<br/>Technical Analytics · System Health<br/>Reporting copilot"]
-        MockPages["Dashboard · Order Blotter<br/>Portfolio · Agent Activity<br/><i>mock data, ahead of their agents</i>"]
+        LivePages["Dashboard · Order Blotter · Portfolio<br/>Instruments · Paper Trading<br/>Risk &amp; Compliance · Technical Analytics<br/>System Health · Reporting copilot"]
     end
 
     subgraph API["Backend — Node.js / Express 5"]
         direction LR
-        Routes["/api/data · /api/simulation<br/>/api/analytics · /api/strategy<br/>/api/copilot · /api/settlement<br/>/api/orders · /api/ops<br/>/api/events · /api/metrics"]
+        Routes["/api/data · /api/simulation<br/>/api/analytics · /api/strategy<br/>/api/copilot · /api/settlement<br/>/api/orders · /api/accounts<br/>/api/instruments · /api/ops<br/>/api/ai · /api/events · /api/metrics"]
     end
 
     subgraph Rules["Deterministic agents — reproducible, no model"]
@@ -231,7 +230,7 @@ the bar cache alone.
 
 DuckDB is the wrong engine for orders: one exclusive file lock, one connection, an analytical
 writer. The order domain therefore lives in Postgres, reached over a separate instrumented
-pool. Schema so far (`001_order_domain.sql`):
+pool. The core tables:
 
 | Table | Holds | The decision worth knowing |
 |---|---|---|
@@ -239,6 +238,10 @@ pool. Schema so far (`001_order_domain.sql`):
 | `executions` | fills, one row per venue execution | `UNIQUE (venue, venue_exec_id)` — a replayed fill feed cannot double-book. Append-only: a bad fill is corrected with a bust record, never an edit |
 | `order_events` | append-only audit trail | nothing in the app ever issues `UPDATE` or `DELETE` here. Replaying it in sequence reproduces an order's history exactly, which is what makes a lifecycle timeline — and a regulator-shaped review — possible |
 | `idempotency_keys` | submitted-order dedupe | stores the original *response body*, not just the fact of the key, because a retry after the first request completed must return the same body. The request hash catches the same key sent with a different body, which is a client bug worth failing on |
+| `instruments` | what can be traded: equities, ETFs, options, futures, forwards, CFDs | an order for a symbol that is not here is refused, so a typo cannot become a position |
+| `tax_lots`, `lot_closures` | each purchase, and each sale against it | sales take the oldest lot first unless the order names lots; the gains report is built from these |
+| `portfolio_snapshots`, `reconciliations`, `daily_runs` | one row per account per day; one row per daily close | written by the daily close |
+| `ai_interactions` | every question put to the model, with its answer | append-only |
 | `schema_migrations` | applied version, name, checksum | written by the migration runner |
 
 Types are chosen so money and quantity cannot drift: prices are `BIGINT` in ten-thousandths of
@@ -309,7 +312,11 @@ trading-platform-stp/
 │     │  ├─ analytics.js          GET /signals (bounded lookback, memoized) · GET /indicators/:symbol
 │     │  ├─ strategy.js           POST /generate            (Groq)
 │     │  ├─ copilot.js            POST /ask                 (Groq)
-│     │  ├─ ops.js                breaks: report · list · maker-checker decision
+│     │  ├─ orders.js             submit · list · cancel · amend
+│     │  ├─ accounts.js           value, P&L, performance, transfers, lots, gains, reconciliations
+│     │  ├─ instruments.js        list · quote with Greeks · add a derivative contract
+│     │  ├─ ai.js                 the record of AI questions and answers
+│     │  ├─ ops.js                breaks: report · list · maker-checker decision · daily close
 │     │  ├─ settlement.js         POST /run (server-minted runId) · GET /runs
 │     │  │                        GET/DELETE /:runId[/ledger|/breaks|/report.pdf]
 │     │  └─ metrics.js            GET /metrics (Prom text) · GET /api/metrics/summary (JSON)
@@ -328,6 +335,10 @@ trading-platform-stp/
 │     │                           ledger.js (double-entry) · calendar.js (T+1 NYSE) · matching.js
 │     │                           enrichment.js · settlement.js (DVP) · positions.js
 │     │                           reconciliation.js · report.js · pdf.js · staticData.js
+│     ├─ orders/                  pre-trade risk · order changes
+│     ├─ instruments/             instrument master · option and futures pricing · margin
+│     ├─ books/                   lots, booking, funding, corporate actions, returns, gains, reconcile
+│     ├─ daily/dailyRun.js        the daily close and its scheduler
 │     ├─ pipeline/                stpPipeline.js (events + sweep) · executeOrder.js · settleExecution.js
 │     ├─ stores/                  breaks and settlement runs: Postgres, or memory without it
 │     ├─ simulation/              engine.js (cursor replay) · strategyRunner.js (execution)
@@ -337,16 +348,15 @@ trading-platform-stp/
 │     │  ├─ postgres.js           instrumented pool, transaction helper, ping for readiness
 │     │  └─ migrate.js            numbered migrations: one transaction, advisory lock, checksums
 │     └─ metrics/                 registry.js (all metric definitions) · httpMetrics.js
-│  ├─ migrations/                 001_order_domain.sql — orders, executions, order_events,
-│  │                              idempotency_keys
-│  └─ test/                       35 Vitest suites (Groq mocked — no API key needed)
+│  ├─ migrations/                 numbered SQL files, applied in order at boot
+│  └─ test/                       Vitest suites (Groq mocked — no API key needed)
 │
 ├─ frontend/                      React 19 · Vite 8 · react-router-dom
 │  └─ src/
-│     ├─ main.jsx / App.jsx       9 routes, each wrapped in an ErrorBoundary keyed by path
+│     ├─ main.jsx / App.jsx       10 routes, each wrapped in an ErrorBoundary keyed by path
 │     ├─ pages/                   Dashboard · OrderBlotter · Portfolio · RiskCompliance
 │     │                           Reporting · Analytics · PaperTrading · AgentActivity
-│     │                           SystemHealth
+│     │                           SystemHealth · Instruments
 │     ├─ components/              Sidebar · ErrorBoundary · ui.jsx
 │     │  └─ charts/               LineSeriesChart · BarChart · DonutChart · Sparkline · Meter
 │     ├─ api/                     client.js (fetch + ApiError) · backend.js (endpoint bindings)
@@ -506,7 +516,8 @@ backend has `npm run lint` too, on the same linter.
 
 The sidebar shows a live **Backend online/offline** indicator, so it's obvious when the API
 isn't running. Paper Trading, Risk & Compliance, Technical Analytics, System Health and the
-Reporting copilot need the backend; the remaining pages render from mock data regardless.
+Reporting copilot need the backend; Dashboard, Order Blotter, Portfolio and Instruments need Postgres
+too. The Reporting charts and the Agent Activity roster are still sample data.
 
 ### Getting data on screen
 
@@ -547,7 +558,10 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `LLM_TRACE_CONTENT` | backend env | `false` | Include questions and model answers in traces |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | backend env | — | OTLP/HTTP address traces are sent to; unset, nothing is traced |
 | `PG_POOL_MAX` | backend env | `10` | Postgres pool size |
-| `PAPER_STARTING_CASH` | backend env | `1000000` | Paper capital each account starts with, in whole dollars |
+| `PAPER_STARTING_CASH` | backend env | `1000000` | Opening deposit posted once to a new account, in whole dollars. Changing it later does not affect existing accounts: use a deposit |
+| `FILL_PARTICIPATION_PCT` | backend env | `10` | Most of a bar's volume that orders may fill |
+| `DAILY_CLOSE` | backend env | `true` | Run the daily close after the market closes. It downloads prices from Yahoo |
+| `BENCHMARK_SYMBOL` | backend env | `SPY` | What portfolio returns are compared with |
 | `EVENT_BUS` | backend env | `memory` | Where committed outbox events are published: `memory` (this process) or `kafka` |
 | `KAFKA_BROKERS` | backend env | — | Comma-separated `host:port` list; required when `EVENT_BUS=kafka` |
 | `TEST_DATABASE_URL` | shell | — | Postgres the `npm run test:db` suites may create throwaway databases on |
@@ -830,8 +844,8 @@ off, so the monitoring stack makes no requests to the internet once its images a
 ### Tests
 
 ```bash
-cd backend  && npm test          # 36 Vitest suites; Groq is mocked, no API key needed
-cd frontend && npm run test      # 13 Vitest suites, run once
+cd backend  && npm test          # Groq is mocked, no API key needed
+cd frontend && npm run test      # run once
 cd frontend && npm run test:watch
 cd backend  && npm run lint      # oxlint
 cd frontend && npm run lint
@@ -933,7 +947,7 @@ shorter period.*
 
 ### Order Blotter and Portfolio
 
-Still mock-data UI, ahead of the corresponding backend agents.
+These pictures, and the Dashboard and Agent Activity ones above, predate the live pages.
 
 | | |
 |---|---|
@@ -947,22 +961,22 @@ See `workplan.md` §10 for the original phased roadmap, and
 **[docs/t0-production-roadmap.md](./docs/t0-production-roadmap.md)** for the current,
 blunt gap list between what runs today and a production-ready T+0 pipeline. Functional end to end today: market data
 ingestion and DuckDB storage, bar-by-bar replay and resimulation, performance analytics, the
-strategy and copilot Groq agents, rules-based risk evaluation with Groq-drafted compliance
+strategy and copilot Groq agents, orders and the portfolio, rules-based risk evaluation with Groq-drafted compliance
 triage, the indicator library and signal generation, and the full observability stack. The
-Order Blotter, Portfolio, Dashboard and Agent Activity pages are still mock-data UI ahead of
-the corresponding backend agent work.
+Reporting charts and the Agent Activity roster are still sample data.
 
 - **Market data scope is deliberately keyless.** This is an educational project you run on
   your own machine, so every data source must work without an API key: US equities from
   synthetic data or Yahoo Finance, options and US Treasuries model-priced from equity bars and
   the US Treasury yield curve, and FX as ECB reference rates for reporting only. Corporate and
-  municipal bonds are out of scope. Today only Yahoo equities are implemented; the rest is
+  municipal bonds are out of scope. Today Yahoo prices and model-priced options are implemented; the rest is
   planned — see the
   [data sources section of the roadmap](./docs/t0-production-roadmap.md#market-data-sources-and-instrument-scope).
 
 - **Orders run straight through to settlement.** `POST /api/orders` validates an
-  order, runs it through pre-trade risk (buying power net of working buys, no short selling,
-  post-trade concentration, judged at the limit price or the last bar's close) and records
+  order, runs it through pre-trade risk (buying power net of working buys and margin, no short
+  selling of shares, concentration across all holdings, a limit price no more than 10% through the
+  market; an order that only reduces a position is not stopped by concentration) and records
   `NEW → PENDING_RISK → WORKING` or `REJECTED` in `order_events` and the outbox, in one
   transaction. Retries are idempotent (`Idempotency-Key`, or the account's `clientOrderId`).
   `GET /api/orders`, `/api/orders/:id` and `/api/orders/:id/events` read it back, and
@@ -973,18 +987,30 @@ the corresponding backend agent work.
   the fills, posts each to the double-entry journal at T+0, updates positions, and moves the
   order to `SETTLED`. Postgres is the work queue and events are only wake-ups: a sweep every
   5 seconds picks up anything a crash or a lost message left behind, and limit orders waiting
-  for their price. The price is the last bar's close, or the limit when there are no bars; `IOC`
-  and `FOK` orders that cannot trade are cancelled, and `DAY` orders do not expire. A fill the
+  for their price. The price is the last bar's close, and a large order fills in
+  parts, each limited to `FILL_PARTICIPATION_PCT` of the bar's volume. `IOC` cancels what does not
+  fill at once, `FOK` fills whole or not at all, and `DAY` orders expire at the exchange close.
+  `POST /api/orders/:id/cancel` cancels what is unfilled; `PATCH /api/orders/:id` changes quantity
+  or limit price after the same risk checks. A fill the
   account cannot deliver on raises a break; approve it, fix the cause, then
   `POST /api/ops/breaks/:id/retry`. Orders need Postgres and answer 503 without it; a
-  fresh install has one account, `PAPER-001`, funded by `PAPER_STARTING_CASH`. The Portfolio
-  page still renders `frontend/src/data/mockData.js`. Everything else runs with or without
+  fresh install has one account, `PAPER-001`, funded by `PAPER_STARTING_CASH`. Everything else runs with or without
   `DATABASE_URL` set.
 
-- Bars for a symbol live in one table regardless of bar size, so fetching both daily and
-  5-minute data for the same symbol makes the replay mix granularities. Annualized figures
-  detect this and fall back to a daily assumption rather than reporting an inflated Sharpe, but
-  the price series itself is still mixed. Use one bar size per symbol.
+- **Portfolio.** `GET /api/accounts/:id` gives value, cash, margin, positions and P&L split into
+  realised, unrealised, dividends and fees; `/performance` gives time- and money-weighted returns
+  against a benchmark; `/transfers`, `/lots`, `/gains?year=`, `/corporate-actions` and
+  `/reconciliations` do what they say. `PATCH /api/accounts/:id` chooses T+0 or T+1.
+  The daily close (`POST /api/ops/daily-runs`, or automatic) refreshes prices, checks them for gaps and
+  spikes, applies splits and dividends, settles expired contracts, stores a snapshot and reconciles
+  positions, lots and cash. A day on which it never ran has no snapshot.
+- **Derivatives are simplified.** Options are priced as European with Black-Scholes, on historical
+  volatility unless the contract sets one. Every contract settles in cash: there is no exercise or
+  delivery. Futures, forwards and CFDs are marked once a day, and there are no margin calls. US
+  dollars only.
+- **The gains report is an estimate, not tax advice.** Wash sales are matched on the same symbol
+  only, not on "substantially identical" ones, and gains on futures, forwards and CFDs are one total
+  without the 60/40 split US futures normally get.
 - Replay sessions live in the backend process: they don't survive a restart or work across
   multiple instances. Settlement runs are stored in Postgres, and only without it are they held
   the same way. The in-memory stores are bounded by a TTL

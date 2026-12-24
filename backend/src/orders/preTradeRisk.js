@@ -68,7 +68,7 @@ export function evaluatePreTrade(input, limits = DEFAULT_LIMITS) {
     if (through > collar + 1e-9) {
       reasons.push(
         `Limit $${limitPrice} is ${(through * 100).toFixed(0)}% ${buying ? 'above' : 'below'} the market ` +
-          `($${marketPrice}): the most allowed is ${collar * 100}%`,
+          `($${Number(marketPrice.toFixed(4))}): the most allowed is ${collar * 100}%`,
       )
     }
   }

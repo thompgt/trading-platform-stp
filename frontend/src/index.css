@@ -946,3 +946,12 @@ button:disabled {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.card > .inline-form {
+  margin-bottom: 14px;
+}
+
+.data-table tbody th {
+  text-align: left;
+  font-weight: 600;
+}
