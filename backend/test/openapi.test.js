@@ -3,11 +3,14 @@ import { readdirSync } from 'node:fs'
 import request from 'supertest'
 import { createApp } from '../src/app.js'
 import { openApiRouter, buildOpenApi } from '../src/openapi.js'
+import { accountsRouter } from '../src/routes/accounts.js'
+import { aiRouter } from '../src/routes/ai.js'
 import { analyticsRouter } from '../src/routes/analytics.js'
 import { copilotRouter } from '../src/routes/copilot.js'
 import { dataRouter } from '../src/routes/data.js'
 import { eventsRouter } from '../src/routes/events.js'
 import { healthRouter } from '../src/routes/health.js'
+import { instrumentsRouter } from '../src/routes/instruments.js'
 import { metricsRouter } from '../src/routes/metrics.js'
 import { opsRouter } from '../src/routes/ops.js'
 import { ordersRouter } from '../src/routes/orders.js'
@@ -17,11 +20,14 @@ import { strategyRouter } from '../src/routes/strategy.js'
 
 /** Where app.js mounts each file in src/routes. */
 const MOUNTS = {
+  accounts: ['/api/accounts', accountsRouter()],
+  ai: ['/api/ai', aiRouter()],
   analytics: ['/api/analytics', analyticsRouter({})],
   copilot: ['/api/copilot', copilotRouter()],
   data: ['/api/data', dataRouter({})],
   events: ['/api/events', eventsRouter()],
   health: ['', healthRouter({}, {})],
+  instruments: ['/api/instruments', instrumentsRouter()],
   metrics: ['', metricsRouter()],
   ops: ['/api/ops', opsRouter()],
   orders: ['/api/orders', ordersRouter()],

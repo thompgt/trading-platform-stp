@@ -13,6 +13,9 @@ import { TOPICS } from './events/topics.js'
 import { startTracing } from './tracing.js'
 import { StpPipeline } from './pipeline/stpPipeline.js'
 import { createQuotes } from './instruments/quotes.js'
+import { DailyScheduler } from './daily/dailyRun.js'
+import { setInteractionRecorder } from './agents/llmJson.js'
+import { aiInteractionStore } from './stores/aiInteractionStore.js'
 import { fundNewAccounts } from './books/funding.js'
 
 // Validate everything before opening a file handle or a socket. A misconfigured process that
@@ -54,6 +57,7 @@ if (config.databaseUrl) {
   // finished migrating will fail requests in ways that look like bugs in the routes.
   await migrate(pg, { logger })
   await fundNewAccounts(pg, config.paperStartingCashCents)
+  setInteractionRecorder(aiInteractionStore(pg).record)
 } else {
   logger.warn('DATABASE_URL is not set — the order domain is unavailable', {
     affected: '/api/orders',
@@ -87,6 +91,9 @@ const pipeline = pg
     })
   : null
 pipeline?.start().catch((err) => logger.error('pipeline could not subscribe; relying on its sweep', { err }))
+// Refreshes prices and closes the books after each session, catching up now if one was missed.
+const scheduler = pg ? new DailyScheduler({ pg, db, quotes, benchmark: config.benchmark, logger }) : null
+if (config.dailyClose) scheduler?.start()
 logger.info('event bus ready', { type: config.eventBus, outboxRelay: Boolean(relay) })
 
 // Installed before the listener exists: a crash during boot should still close the database.
@@ -100,6 +107,7 @@ const lifecycle = createLifecycle({
   extraClosers: [
     ...(relay ? [() => relay.stop()] : []),
     ...(pipeline ? [() => pipeline.stop()] : []),
+    ...(scheduler ? [() => scheduler.stop()] : []),
     () => streamHub?.close(),
     () => eventBus.close(),
     ...(pg ? [() => pg.close()] : []),
@@ -123,6 +131,8 @@ const app = createApp(db, {
   logger,
   pg,
   quotes,
+  benchmark: config.benchmark,
+  scheduler,
   eventBus,
 })
 streamHub = app.locals.streamHub

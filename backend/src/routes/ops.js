@@ -5,6 +5,7 @@ import { LlmValidationError, LlmTimeoutError } from '../agents/llmJson.js'
 import { validate } from '../middleware/validate.js'
 import { httpError } from '../middleware/errors.js'
 import { memoryBreakStore, postgresBreakStore } from '../stores/breakStore.js'
+import { listDailyRuns } from '../daily/dailyRun.js'
 import { settleExecution } from '../pipeline/settleExecution.js'
 
 const id = z.string().trim().min(1).max(100)
@@ -34,7 +35,7 @@ export const decideBreakBody = z.object({
  * carrying it out is still that human's job. Once done, `/breaks/:id/retry` settles the failed
  * fill again. Breaks live in Postgres, or in this process's memory when there is none.
  */
-export function opsRouter({ pg = null } = {}) {
+export function opsRouter({ pg = null, scheduler = null } = {}) {
   const router = Router()
   const breaks = pg ? postgresBreakStore(pg) : memoryBreakStore()
 
@@ -81,6 +82,23 @@ export function opsRouter({ pg = null } = {}) {
       }
       const { status } = await settleExecution({ pg }, record.executionId, { retry: true })
       res.json({ settlement: status, break: await breaks.get(record.id) })
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.get('/daily-runs', async (req, res, next) => {
+    try {
+      res.json({ runs: pg ? await listDailyRuns(pg) : [] })
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.post('/daily-runs', async (req, res, next) => {
+    try {
+      if (!scheduler) throw httpError(503, 'The daily close needs Postgres: set DATABASE_URL and restart the backend', { kind: 'unavailable' })
+      res.json({ run: await scheduler.runNow() })
     } catch (err) {
       next(err)
     }

@@ -1,14 +1,15 @@
 import { Router } from 'express'
 import {
-  fetchMarketData, storeBars, loadBars, loadTotalReturnBars, listCachedSymbols,
+  loadBars, loadTotalReturnBars, listCachedSymbols,
 } from '../data/marketData.js'
+import { ingest } from '../data/ingest.js'
 import { checkBars } from '../data/quality.js'
 import { barsIngestedTotal, marketDataFetchDuration } from '../metrics/registry.js'
 import { validate } from '../middleware/validate.js'
 import { barsQuery, fetchBarsBody, qualityQuery } from '../schemas/requests.js'
 import { httpError } from '../middleware/errors.js'
 
-export function dataRouter(db) {
+export function dataRouter(db, { pg = null, fetchData, logger } = {}) {
   const router = Router()
 
   router.get('/symbols', async (req, res, next) => {
@@ -24,9 +25,8 @@ export function dataRouter(db) {
     const { symbol, period1, period2, interval } = req.body
     const endTimer = marketDataFetchDuration.startTimer({ interval })
     try {
-      const { bars, dividends } = await fetchMarketData(symbol, { period1, period2, interval })
+      const { storedBars: count } = await ingest({ db, pg, fetchData, logger }, symbol, { period1, period2, interval })
       endTimer({ outcome: 'success' })
-      const count = await storeBars(db, bars, { dividends })
       barsIngestedTotal.inc({ symbol: symbol.toUpperCase(), interval }, count)
       res.json({ symbol: symbol.toUpperCase(), storedBars: count })
     } catch (err) {

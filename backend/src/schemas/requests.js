@@ -7,6 +7,8 @@
 import { z } from 'zod'
 import { STRATEGY_KINDS } from '../simulation/strategyRunner.js'
 import { BAR_SIZES } from '../data/marketData.js'
+import { ASSET_CLASSES } from '../instruments/instrument.js'
+import { isBusinessDay, marketDate } from '../posttrade/calendar.js'
 
 /** A non-empty ticker. Upper-casing stays in the handlers, which already do it. */
 const symbol = z.string().trim().min(1, 'symbol is required').max(32)
@@ -195,6 +197,80 @@ export const listOrdersQuery = z.object({
   symbol: symbol.transform((s) => s.toUpperCase()).optional(),
   status: z.enum(ORDER_STATUSES).optional(),
   limit: z.coerce.number().int().min(1).max(500).default(50),
+  offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+})
+
+// --- /api/accounts --------------------------------------------------------------------
+
+const upperSymbol = symbol.transform((s) => s.toUpperCase())
+const calendarDate = z.iso.date('must be a date, YYYY-MM-DD')
+
+export const accountSettingsBody = z.object({
+  settlementDays: z.union([z.literal(0), z.literal(1)], { message: 'settlementDays must be 0 (same day) or 1 (T+1)' }),
+})
+
+export const transferBody = z.object({
+  direction: z.enum(['DEPOSIT', 'WITHDRAWAL'], { message: 'direction must be DEPOSIT or WITHDRAWAL' }),
+  amount: z
+    .number({ message: 'amount must be a number' })
+    .positive('amount must be positive')
+    .max(1e12, 'amount is implausibly large')
+    .refine((a) => Math.abs(a * 100 - Math.round(a * 100)) < 1e-4, { message: 'amount has more than two decimal places' }),
+  // The caller's own id for the transfer: sending it again does not move the money twice.
+  reference: z.string().trim().min(1, 'reference is required').max(100),
+})
+
+export const performanceQuery = z.object({ from: calendarDate.optional(), benchmark: upperSymbol.optional() })
+export const lotsQuery = z.object({ symbol: upperSymbol.optional() })
+export const gainsQuery = z.object({ year: z.coerce.number().int().min(2000).max(2100).optional() })
+
+// --- /api/instruments -----------------------------------------------------------------
+
+const expiry = calendarDate
+  .refine((d) => isBusinessDay(d), { message: 'expiresOn must be a trading day' })
+  .refine((d) => d >= marketDate(), { message: 'expiresOn is in the past' })
+const multiplier = z.number().positive('multiplier must be positive').max(1_000_000)
+const marginRate = z.number().positive('marginRate must be positive').max(1, 'marginRate is a share of the notional, at most 1')
+const contractName = z.string().trim().min(1).max(200).optional()
+
+/** A contract to add. Shares, funds, indices, currencies and crypto come with their market data. */
+export const createInstrumentBody = z.discriminatedUnion(
+  'assetClass',
+  [
+    z.object({
+      assetClass: z.literal('OPTION'), underlying: upperSymbol, expiresOn: expiry, name: contractName,
+      optionRight: z.enum(['CALL', 'PUT'], { message: 'optionRight must be CALL or PUT' }),
+      strike: z.number().positive('strike must be positive').max(99_999)
+        .refine((s) => Math.abs(s * 1000 - Math.round(s * 1000)) < 1e-6, { message: 'strike has more than three decimal places' }),
+      multiplier: multiplier.default(100),
+      // Annualised, 0.25 for 25%. Measured from the underlying's own prices when left out.
+      impliedVol: z.number().positive().max(10).optional(),
+    }),
+    z.object({
+      assetClass: z.literal('FUTURE'), name: contractName, expiresOn: expiry, multiplier, marginRate: marginRate.default(0.1),
+      symbol: upperSymbol.refine((s) => /^[A-Z0-9.-]+$/.test(s), { message: 'symbol may hold letters, digits, dots and dashes' }),
+      // Whose bars price it, such as ES=F.
+      priceSymbol: upperSymbol,
+    }),
+    z.object({
+      assetClass: z.literal('FORWARD'), underlying: upperSymbol, expiresOn: expiry, name: contractName,
+      multiplier: multiplier.default(1), marginRate: marginRate.default(0.2),
+    }),
+    z.object({
+      assetClass: z.literal('CFD'), underlying: upperSymbol, name: contractName,
+      multiplier: multiplier.default(1), marginRate: marginRate.default(0.2),
+    }),
+  ],
+  { message: 'assetClass must be OPTION, FUTURE, FORWARD or CFD' },
+)
+
+export const listInstrumentsQuery = z.object({ assetClass: z.enum(ASSET_CLASSES).optional(), underlying: upperSymbol.optional() })
+
+// --- /api/ai --------------------------------------------------------------------------
+
+export const aiInteractionsQuery = z.object({
+  agent: z.string().trim().min(1).max(50).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
 })
 

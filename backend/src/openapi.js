@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs'
 import { Router } from 'express'
 import { z } from 'zod'
+import { ASSET_CLASSES } from './instruments/instrument.js'
 import * as requests from './schemas/requests.js'
 import { decideBreakBody, reportBreakBody } from './routes/ops.js'
 
@@ -51,6 +52,13 @@ const schemas = {
     sequence: { type: 'integer' }, eventType: text, fromStatus: nullable('string'), toStatus: nullable('string'),
     actor: text, payload: { type: 'object' }, occurredAt: time,
   }),
+  Instrument: object({
+    symbol: text, name: text, assetClass: { enum: ASSET_CLASSES }, currency: text, exchange: nullable('string'), multiplier: num,
+    priceSymbol: text, underlying: nullable('string'), optionRight: { enum: ['CALL', 'PUT', null] }, strike: nullable('number'),
+    expiresOn: { type: ['string', 'null'], format: 'date' }, impliedVol: nullable('number'), marginRate: nullable('number'),
+    status: { enum: ['ACTIVE', 'EXPIRED'] }, listedOn: { type: 'string', format: 'date' },
+  }),
+  Account: object({ id: text, name: text, settlementDays: { enum: [0, 1] } }),
   Break: object({
     id: text, breakType: text, reportedBy: text, executionId: text, diagnosis: { type: 'object' },
     status: { enum: ['PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'RESOLVED'] },
@@ -61,6 +69,7 @@ const schemas = {
 const query = (name, schema, description) => ({ name, in: 'query', schema, ...(description ? { description } : {}) })
 const range = [query('start', text, 'First date, inclusive'), query('end', text, 'Last date, inclusive')]
 const orderResult = object({ order: ref('Order'), risk: object({ decision: text, reasons: { type: 'array', items: text } }) })
+const instrumentResult = object({ instrument: ref('Instrument'), quote: { type: 'object' }, tradable: { type: 'boolean' }, notTradable: nullable('string') })
 const { properties: orderFilters } = jsonSchema(requests.listOrdersQuery)
 
 /**
@@ -100,6 +109,26 @@ export const OPERATIONS = [
   ['patch', '/api/orders/{id}', 'Orders', 'Amend an open order\'s quantity, limit price or both', { body: requests.amendOrderBody, ok: orderResult, errors: [400, 404, 409, 422, 503] }],
   ['post', '/api/orders/{id}/cancel', 'Orders', 'Cancel what is left of an open order', { body: requests.cancelOrderBody, ok: object({ order: ref('Order') }), errors: [400, 404, 409, 503] }],
   ['get', '/api/orders/{id}/events', 'Orders', 'Every state change of an order', { ok: object({ events: list('OrderEvent') }), errors: [400, 404, 503] }],
+  ['get', '/api/instruments', 'Instruments', 'Everything that can be traded or priced', {
+    query: Object.entries(jsonSchema(requests.listInstrumentsQuery).properties).map(([name, schema]) => query(name, schema)),
+    ok: object({ instruments: list('Instrument') }), errors: [400, 503],
+  }],
+  ['post', '/api/instruments', 'Instruments', 'Add an option, future, forward or CFD', { body: requests.createInstrumentBody, status: 201, ok: instrumentResult, errors: [400, 409, 422, 503] }],
+  ['get', '/api/instruments/{symbol}', 'Instruments', 'One instrument with its price, and an option\'s Greeks', { ok: instrumentResult, errors: [404, 503] }],
+
+  ['get', '/api/accounts', 'Accounts', 'Every account', { ok: object({ accounts: list('Account') }), errors: [503] }],
+  ['get', '/api/accounts/{id}', 'Accounts', 'Value, buying power, positions and P&L, in total and today', { errors: [404, 503] }],
+  ['patch', '/api/accounts/{id}', 'Accounts', 'Choose same-day or T+1 settlement for trades from now on', { body: requests.accountSettingsBody, ok: object({ account: ref('Account') }), errors: [400, 404, 503] }],
+  ['get', '/api/accounts/{id}/performance', 'Accounts', 'Time-weighted and money-weighted returns, against a benchmark', {
+    query: [query('from', { type: 'string', format: 'date' }, 'Defaults to when the account opened'), query('benchmark', text)], errors: [400, 404, 503],
+  }],
+  ['get', '/api/accounts/{id}/transfers', 'Accounts', 'Deposits and withdrawals, newest first', { errors: [404, 503] }],
+  ['post', '/api/accounts/{id}/transfers', 'Accounts', 'Deposit or withdraw paper cash', { body: requests.transferBody, status: 201, errors: [400, 404, 409, 422, 503] }],
+  ['get', '/api/accounts/{id}/lots', 'Accounts', 'Open tax lots', { query: [query('symbol', text)], errors: [400, 404, 503] }],
+  ['get', '/api/accounts/{id}/gains', 'Accounts', 'Capital gains and wash sales of a year', { query: [query('year', { type: 'integer' }, 'Defaults to this year')], errors: [400, 404, 503] }],
+  ['get', '/api/accounts/{id}/corporate-actions', 'Accounts', 'Splits and dividends received', { errors: [404, 503] }],
+  ['get', '/api/accounts/{id}/reconciliations', 'Accounts', 'Daily checks of the books, newest first', { errors: [404, 503] }],
+
   ['get', '/api/events/stream', 'Orders', 'Order, fill, settlement and break events as they happen (Server-Sent Events)', { type: 'text/event-stream', errors: [503] }],
 
   ['post', '/api/settlement/run', 'Settlement', 'Run the batch settlement procedure over fills or a replay session', { body: requests.settlementRunBody, errors: [400, 404] }],
@@ -115,6 +144,9 @@ export const OPERATIONS = [
   ['post', '/api/ops/breaks/{id}/decision', 'Operations', 'Approve or reject a proposal; not by whoever reported it', { body: decideBreakBody, ok: ref('Break'), errors: [400, 404, 409] }],
   ['post', '/api/ops/breaks/{id}/retry', 'Operations', 'Settle the failed fill behind an approved break again', { ok: object({ settlement: { enum: ['SETTLED', 'FAILED', 'SKIPPED'] }, break: ref('Break') }), errors: [404, 409, 429] }],
 
+  ['get', '/api/ops/daily-runs', 'Operations', 'Daily closes, newest first'],
+  ['post', '/api/ops/daily-runs', 'Operations', 'Run the daily close for the last finished session now', { errors: [409, 429, 503] }],
+
   ['post', '/api/simulation/start', 'Replay', 'Start a replay session', { body: requests.startSessionBody, errors: [400, 404] }],
   ['get', '/api/simulation/{id}/state', 'Replay', 'Session state', { errors: [404] }],
   ['delete', '/api/simulation/{id}', 'Replay', 'End a session', { errors: [404] }],
@@ -128,12 +160,15 @@ export const OPERATIONS = [
   ['get', '/api/simulation/{id}/compliance', 'Replay', 'Detected patterns with an AI-drafted triage', { errors: [404, 502, 504] }],
 
   ['post', '/api/strategy/generate', 'AI', 'Propose a strategy for a symbol', { body: requests.generateStrategyBody, errors: [400, 429, 502, 504] }],
+  ['get', '/api/ai/interactions', 'AI', 'What the model was asked and answered, newest first', {
+    query: Object.entries(jsonSchema(requests.aiInteractionsQuery).properties).map(([name, schema]) => query(name, schema)), errors: [400, 503],
+  }],
   ['post', '/api/copilot/ask', 'AI', 'Ask about the portfolio, orders or accounts', { body: requests.copilotAskBody, errors: [400, 429, 502, 504] }],
 ]
 
 const REASONS = {
   400: 'Invalid request', 401: 'Missing API key', 403: 'Wrong API key, or not allowed', 404: 'Not found',
-  409: 'Conflicts with the current state', 422: 'Refused by pre-trade risk, or an unknown account', 429: 'Too many requests',
+  409: 'Conflicts with the current state', 422: 'Understood but refused, for example by pre-trade risk', 429: 'Too many requests',
   500: 'Internal error', 502: 'An upstream service failed', 503: 'Not available', 504: 'The model did not answer in time',
 }
 
