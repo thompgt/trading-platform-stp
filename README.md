@@ -90,7 +90,7 @@ README describes what is actually built and running.
   jump-to-date / reset), re-running the strategy from bar zero on every action
 
 **Gen-AI engineering**
-- **Groq** (`llama-3.3-70b-versatile` by default) behind a shared JSON-mode call wrapper
+- **Groq** (`openai/gpt-oss-120b` by default) behind a shared JSON-mode call wrapper
 - **`zod` on both sides of the boundary**: every request body is parsed by a schema in one
   middleware (`middleware/validate.js`, `schemas/requests.js`) before a handler sees it, and
   every LLM response is parsed before a caller does
@@ -518,7 +518,7 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | Variable | Where | Default | Purpose |
 |---|---|---|---|
 | `GROQ_API_KEY` | `backend/.env` | — | Required only for the gen-AI agents |
-| `GROQ_MODEL` | `backend/.env` | `llama-3.3-70b-versatile` | Groq model id |
+| `GROQ_MODEL` | `backend/.env` | `openai/gpt-oss-120b` | Groq model id |
 | `LLM_REQUEST_TIMEOUT_MS` | backend env | `20000` | Abort a single Groq request past this |
 | `LLM_DEADLINE_MS` | backend env | `45000` | Ceiling on all attempts together → HTTP 504 |
 | `API_KEY` | `backend/.env` | generated at boot | Shared key required on every `/api` route |
