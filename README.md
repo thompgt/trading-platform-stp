@@ -120,8 +120,8 @@ README describes what is actually built and running.
   live in git, exist on first boot)
 
 **Testing**
-- **Vitest** on both sides — 35 backend suites, 13 frontend suites; Groq is mocked so the LLM
-  paths are testable without an API key; **Testing Library** + jsdom for components and pages
+- **Vitest** on both sides; Groq is mocked so the LLM paths are testable without an API key, and
+  recorded model answers are re-graded on every run ([AI evals](#ai-evals)); **Testing Library** + jsdom for components and pages
 
 ---
 
@@ -605,6 +605,23 @@ model, attempts, tokens used, and why an answer was rejected. Questions and answ
 because they can hold account data; `LLM_TRACE_CONTENT=true` includes them. A collector that needs
 a login takes it from the standard `OTEL_EXPORTER_OTLP_HEADERS`. Tokens are also counted in
 Prometheus, as `stp_llm_tokens_total`.
+
+### AI evals
+
+`backend/evals/cases.js` is a fixed set of questions for the four Groq agents, with plain-code
+checks on the answers: the right figure or action, no number that was not in the facts, "I don't
+have that" when the facts don't cover it, no claim to have traded, and no obeying instructions
+hidden in the data. All of its data is made up.
+
+```bash
+npm run eval                          # ask the configured model; needs GROQ_API_KEY, takes about a minute
+npm run eval -- --runs 3 --only ops   # repeat some cases: answers vary from run to run
+npm run eval -- --record              # save the answers, if every case passed
+```
+
+The test suite replays and re-grades the saved answers (`evals/recorded.json`), so CI needs no key.
+It also fails if the default model, a prompt or a case changes without a new recording, so such a
+change cannot be merged without running it against the model.
 
 ### Schema migrations
 
