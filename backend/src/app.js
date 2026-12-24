@@ -16,6 +16,7 @@ import { httpMetricsMiddleware } from './metrics/httpMetrics.js'
 import { apiKeyAuth } from './middleware/auth.js'
 import { securityHeaders } from './middleware/securityHeaders.js'
 import { rateLimit } from './middleware/rateLimit.js'
+import { openApiRouter } from './openapi.js'
 import { requestLog } from './middleware/requestLog.js'
 import { errorHandler } from './middleware/errors.js'
 import { logger as defaultLogger } from './lib/logger.js'
@@ -76,6 +77,7 @@ export function createApp(
   app.use(httpMetricsMiddleware)
 
   app.use(healthRouter(db, { isDraining, pg }))
+  app.use(openApiRouter())
   app.use(metricsRouter())
 
   // Everything below this line needs the key. The probes and /metrics are listed as public

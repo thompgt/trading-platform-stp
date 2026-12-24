@@ -101,7 +101,7 @@ export const copilotAskBody = z.object({
 
 // --- /api/orders ----------------------------------------------------------------------
 
-const ORDER_STATUSES = [
+export const ORDER_STATUSES = [
   'NEW',
   'PENDING_RISK',
   'REJECTED',

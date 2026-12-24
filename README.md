@@ -583,6 +583,12 @@ SELECT dt, ledger_code, sum(debit_cents - credit_cents) / 100.0 AS net
  GROUP BY ALL ORDER BY ALL;
 ```
 
+### API description
+
+`GET /api/openapi.json` serves an OpenAPI 3.1 document, without a key. Request shapes are generated
+from the zod schemas that validate them, and a test fails if a route is added without being
+described. Import the URL into Postman, Insomnia, Bruno or any OpenAPI viewer or client generator.
+
 ### Schema migrations
 
 The DuckDB side bootstraps with `CREATE TABLE IF NOT EXISTS`, which is fine because bars can
