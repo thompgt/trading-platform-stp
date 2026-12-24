@@ -34,7 +34,7 @@ export const decideBreakBody = z.object({
  * carrying it out is still that human's job. Once done, `/breaks/:id/retry` settles the failed
  * fill again. Breaks live in Postgres, or in this process's memory when there is none.
  */
-export function opsRouter({ pg = null, startingCashCents = 0 } = {}) {
+export function opsRouter({ pg = null } = {}) {
   const router = Router()
   const breaks = pg ? postgresBreakStore(pg) : memoryBreakStore()
 
@@ -79,7 +79,7 @@ export function opsRouter({ pg = null, startingCashCents = 0 } = {}) {
       if (record.status !== 'APPROVED') {
         throw httpError(409, `Break ${record.id} must be approved before a retry`, { kind: 'not_approved' })
       }
-      const { status } = await settleExecution({ pg, startingCashCents }, record.executionId, { retry: true })
+      const { status } = await settleExecution({ pg }, record.executionId, { retry: true })
       res.json({ settlement: status, break: await breaks.get(record.id) })
     } catch (err) {
       next(err)

@@ -90,6 +90,11 @@ export function formatCents(cents, { currency = '' } = {}) {
   return negative ? `(${body})` : body
 }
 
+/** Cents as a signed dollar amount for a message: -123456 -> "-$1234.56". */
+export function formatDollars(cents) {
+  return `${cents < 0 ? '-' : ''}$${(Math.abs(cents) / 100).toFixed(2)}`
+}
+
 function assertInteger(cents) {
   if (!Number.isInteger(cents)) {
     throw new Error(`Money must be integer minor units, got: ${cents}`)

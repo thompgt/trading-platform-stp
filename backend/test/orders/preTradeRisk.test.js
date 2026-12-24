@@ -1,39 +1,96 @@
 import { describe, it, expect } from 'vitest'
 import { evaluatePreTrade } from '../../src/orders/preTradeRisk.js'
 
-const base = { symbol: 'AAPL', side: 'BUY', quantity: 100, price: 150, cashCents: 100_000_000, positionQty: 0 }
+const share = { symbol: 'AAPL', assetClass: 'EQUITY', currency: 'USD', multiplier: 1, status: 'ACTIVE', expiresOn: null, marginRate: null }
+const call = { ...share, symbol: 'AAPL260116C00150000', assetClass: 'OPTION', multiplier: 100, underlying: 'AAPL', optionRight: 'CALL', strike: 150, expiresOn: '2026-01-16' }
+const future = { ...share, symbol: 'ESH26', assetClass: 'FUTURE', multiplier: 50, expiresOn: '2026-03-20', marginRate: 0.1 }
+const flat = { quantity: 0, marginCents: 0, pendingBuy: 0, pendingSell: 0 }
+const base = {
+  symbol: 'AAPL', instrument: share, side: 'BUY', quantity: 100, limitPrice: 150, marketPrice: 150, underlyingPrice: null,
+  availableCents: 100_000_000, equityCents: 100_000_000, position: flat, today: '2026-01-05',
+}
+const judge = (changes) => evaluatePreTrade({ ...base, ...changes })
+const reasons = (changes) => judge(changes).reasons.join(' ')
 
 describe('evaluatePreTrade', () => {
-  it('accepts a buy the account can fund and stay diversified on', () => {
-    const result = evaluatePreTrade(base)
-    expect(result.decision).toBe('ACCEPT')
-    expect(result.notionalCents).toBe(1_500_000)
+  it('accepts a buy the account can fund, and says how much cash it ties up', () => {
+    expect(judge()).toMatchObject({ decision: 'ACCEPT', notionalCents: 1_500_000, reservedCents: 1_500_100 })
   })
 
   it('rejects a buy that needs more cash than is available, commission included', () => {
-    // $15,000 notional + $7.50 commission against exactly $15,000.
-    const result = evaluatePreTrade({ ...base, cashCents: 1_500_000 })
-    expect(result.decision).toBe('REJECT')
-    expect(result.reasons[0]).toMatch(/Insufficient buying power: needs \$15007\.50/)
+    expect(reasons({ availableCents: 1_500_000 })).toMatch(/Insufficient buying power: needs \$15,?001\.00/)
   })
 
-  it('rejects selling more shares than are held', () => {
-    const result = evaluatePreTrade({ ...base, side: 'SELL', positionQty: 40 })
-    expect(result.decision).toBe('REJECT')
-    expect(result.reasons[0]).toMatch(/Short selling is not allowed: selling 100 AAPL, holding 40/)
+  it('rejects selling more shares than are held, counting sales already working', () => {
+    expect(reasons({ side: 'SELL', position: { ...flat, quantity: 40 } })).toMatch(/Short selling is not allowed: selling 100 AAPL, holding 40/)
+    expect(reasons({ side: 'SELL', position: { ...flat, quantity: 150, pendingSell: 100 } })).toMatch(/holding 50/)
   })
 
-  it('rejects a buy that would leave the account over the concentration limit', () => {
-    // $90,000 of AAPL out of $100,000 equity is 90%, over the 70% hard limit.
-    const result = evaluatePreTrade({ ...base, quantity: 600, cashCents: 10_000_000 })
-    expect(result.decision).toBe('REJECT')
-    expect(result.reasons.join(' ')).toMatch(/exceeds concentration limit/)
+  it('refuses an unknown symbol, an index, a foreign currency and a missing price', () => {
+    expect(reasons({ instrument: null })).toMatch(/Unknown symbol AAPL/)
+    expect(reasons({ instrument: { ...share, assetClass: 'INDEX' } })).toMatch(/is an index/)
+    expect(reasons({ instrument: { ...share, currency: 'JPY' } })).toMatch(/trades in JPY/)
+    expect(judge({ marketPrice: null })).toMatchObject({ decision: 'REJECT', notionalCents: null })
   })
 
-  it('rejects an order with no price to judge it at, instead of inventing one', () => {
-    const result = evaluatePreTrade({ ...base, price: null })
-    expect(result.decision).toBe('REJECT')
-    expect(result.reasons[0]).toMatch(/No reference price for AAPL/)
-    expect(result.notionalCents).toBeNull()
+  describe('price collar', () => {
+    it('refuses a limit more than 10% through the market, on the side that would hurt', () => {
+      expect(judge({ limitPrice: 165 }).decision).toBe('ACCEPT')
+      expect(reasons({ limitPrice: 1500 })).toMatch(/900% above the market/)
+      expect(reasons({ side: 'SELL', limitPrice: 15, position: { ...flat, quantity: 100 } })).toMatch(/90% below the market/)
+    })
+    it('allows a limit far away on the patient side', () => {
+      expect(judge({ limitPrice: 75 }).decision).toBe('ACCEPT')
+      expect(judge({ side: 'SELL', limitPrice: 300, position: { ...flat, quantity: 100 } }).decision).toBe('ACCEPT')
+    })
+  })
+
+  describe('concentration', () => {
+    it('rejects a buy that would leave the account over the limit', () => {
+      expect(reasons({ quantity: 600, availableCents: 10_000_000, equityCents: 10_000_000 })).toMatch(/exceeds concentration limit/)
+    })
+    it('measures against everything the account holds, not just cash', () => {
+      // $90,000 more of AAPL with $100,000 cash is 90% of cash but 9% of a $1,000,000 account.
+      expect(judge({ quantity: 600, availableCents: 10_000_000 }).decision).toBe('ACCEPT')
+    })
+    it('counts buys still working', () => {
+      expect(reasons({ position: { ...flat, pendingBuy: 5000 } })).toMatch(/exceeds concentration limit/)
+    })
+    it('never blocks an order that makes the position smaller', () => {
+      const result = judge({ side: 'SELL', position: { ...flat, quantity: 6000 }, availableCents: 0 })
+      expect(result.decision).toBe('ACCEPT')
+      expect(result.alerts.some((a) => a.severity === 'high')).toBe(true)
+    })
+  })
+
+  describe('contracts', () => {
+    const option = { symbol: call.symbol, instrument: call, quantity: 2, limitPrice: 5, marketPrice: 5, underlyingPrice: 150 }
+
+    it('charges an option its premium times 100', () => {
+      expect(judge(option).notionalCents).toBe(100_000)
+    })
+    it('lets an option be written against margin, less the premium received', () => {
+      const result = judge({ ...option, side: 'SELL' })
+      expect(result.decision).toBe('ACCEPT')
+      // Margin is (5 + 20% of 150) x 100 x 2 = $7,000, of which $1,000 comes in as premium.
+      expect(result.reservedCents).toBeGreaterThanOrEqual(600_000)
+      expect(result.reservedCents).toBeLessThan(601_000)
+      expect(reasons({ ...option, side: 'SELL', availableCents: 500_000 })).toMatch(/margin/)
+    })
+    it('takes only margin for a future, long or short', () => {
+      const order = { symbol: 'ESH26', instrument: future, quantity: 1, limitPrice: null, marketPrice: 5000 }
+      for (const side of ['BUY', 'SELL']) {
+        const { decision, reservedCents } = judge({ ...order, side })
+        expect(decision).toBe('ACCEPT')
+        expect(reservedCents).toBeGreaterThanOrEqual(2_500_000)
+        expect(reservedCents).toBeLessThan(2_501_000)
+      }
+    })
+    it('lets a future be closed with no cash to spare, and refuses one that has expired', () => {
+      const position = { ...flat, quantity: 1, marginCents: 2_500_000 }
+      const close = { symbol: 'ESH26', instrument: future, side: 'SELL', quantity: 1, limitPrice: null, marketPrice: 5000, position }
+      expect(judge({ ...close, availableCents: 0 }).decision).toBe('ACCEPT')
+      expect(reasons({ ...close, today: '2026-03-21' })).toMatch(/expired on 2026-03-20/)
+    })
   })
 })

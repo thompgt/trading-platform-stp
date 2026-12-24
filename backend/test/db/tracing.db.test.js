@@ -1,7 +1,7 @@
 import { it, expect, beforeAll, afterAll } from 'vitest'
 import request from 'supertest'
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
-import { describeDb, freshDatabase } from './harness.js'
+import { describeDb, freshDatabase, seed, testQuotes } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { InMemoryEventBus } from '../../src/events/eventBus.js'
@@ -18,6 +18,7 @@ describeDb('order tracing', () => {
 
   beforeAll(async () => {
     db = await freshDatabase()
+    await seed(db.pg)
     stopTracing = startTracing({ processor: new SimpleSpanProcessor({ exporter }) })
   })
   afterAll(async () => {
@@ -29,8 +30,9 @@ describeDb('order tracing', () => {
     const duck = openDatabase(':memory:')
     await initSchema(duck)
     const bus = new InMemoryEventBus()
-    const app = createApp(duck, { pg: db.pg, eventBus: bus, paperStartingCashCents: 100_000_000 })
-    const pipeline = new StpPipeline({ pg: db.pg, eventBus: bus, lastPrice: async () => null, startingCashCents: 100_000_000, sweepMs: 600_000, logger: quiet })
+    const quotes = testQuotes(db.pg, { AAPL: 150 })
+    const app = createApp(duck, { pg: db.pg, eventBus: bus, quotes })
+    const pipeline = new StpPipeline({ pg: db.pg, eventBus: bus, quotes, sweepMs: 600_000, logger: quiet })
     await pipeline.start()
     await pipeline.track(pipeline.sweep())
     const relay = new OutboxRelay({ pg: db.pg, eventBus: bus, intervalMs: 20, logger: quiet })

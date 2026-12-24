@@ -1,13 +1,15 @@
 import { it, expect, beforeEach, afterEach } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import request from 'supertest'
-import { describeDb, freshDatabase } from './harness.js'
+import { describeDb, freshDatabase, seed, testQuotes } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { InMemoryEventBus } from '../../src/events/eventBus.js'
 import { OutboxRelay } from '../../src/events/outboxRelay.js'
 import { StpPipeline } from '../../src/pipeline/stpPipeline.js'
 import { executeOrder } from '../../src/pipeline/executeOrder.js'
+import { ACCOUNTS } from '../../src/posttrade/ledger.js'
+import { postEntry } from '../../src/books/journal.js'
 import { settleExecution } from '../../src/pipeline/settleExecution.js'
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
@@ -23,9 +25,10 @@ describeDb('straight-through pipeline', () => {
     db = await freshDatabase()
     const duck = openDatabase(':memory:')
     await initSchema(duck)
-    prices = {}
-    deps = { pg: db.pg, startingCashCents: CASH, lastPrice: async (s) => prices[s] ?? null }
-    app = createApp(duck, { pg: db.pg, paperStartingCashCents: CASH })
+    prices = { AAPL: 150, IBM: 200 }
+    await seed(db.pg, { cashCents: CASH })
+    deps = { pg: db.pg, quotes: testQuotes(db.pg, prices) }
+    app = createApp(duck, deps)
   })
   afterEach(() => db?.drop())
 
@@ -50,12 +53,20 @@ describeDb('straight-through pipeline', () => {
     )).c)
   const position = (symbol = 'AAPL') => db.pg.one('SELECT * FROM positions WHERE symbol = $1', [symbol])
 
-  /** A buy the account can no longer pay for: its cash is spent between fill and settlement. */
+  /** Move cash out of the ledger, or back, behind the platform's back. */
+  const moveCash = (cents) =>
+    db.pg.transaction((tx) => postEntry(tx, {
+      accountId: 'PAPER-001', type: 'FUNDING', reference: randomUUID(), description: 'test',
+      amounts: { [ACCOUNTS.CASH]: cents, [ACCOUNTS.DEPOSITS]: -cents },
+    }))
+
+  /** A buy the account can no longer pay for: its cash is gone between fill and settlement. */
   async function failedSettlement() {
     const id = await submit()
     const { executionIds } = await executeOrder(deps, id)
+    await moveCash(-CASH)
     const results = []
-    for (const e of executionIds) results.push(await settleExecution({ ...deps, startingCashCents: 0 }, e))
+    for (const e of executionIds) results.push(await settleExecution(deps, e))
     return { id, executionIds, results }
   }
 
@@ -83,7 +94,8 @@ describeDb('straight-through pipeline', () => {
     ])
     expect(Number((await position()).quantity)).toBe(1000)
     expect(await ledger('1200')).toBe(Number((await position()).cost_cents))
-    expect(await ledger('1000')).toBe(-(await ledger('1200')) - (await ledger('5000')))
+    const fees = (await ledger('5000')) + (await ledger('5100'))
+    expect(await ledger('1000')).toBe(CASH - (await ledger('1200')) - fees)
   })
 
   it('recovers by sweep alone when every event is lost', async () => {
@@ -101,22 +113,24 @@ describeDb('straight-through pipeline', () => {
     const { executionIds } = runs.find((r) => r.outcome === 'filled')
     await Promise.all([...executionIds, ...executionIds, ...executionIds].map((e) => settleExecution(deps, e)))
 
-    expect(await db.pg.one('SELECT count(*)::int AS n FROM journal_entries')).toEqual({ n: executionIds.length })
+    expect(await db.pg.one(`SELECT count(*)::int AS n FROM journal_entries WHERE reference_type = 'TRADE'`)).toEqual({ n: executionIds.length })
     expect(Number((await position()).quantity)).toBe(1000)
     expect((await orderOf(id)).status).toBe('SETTLED')
   })
 
   it('takes sold shares off at cost, books the gain, and leaves no stray cents', async () => {
+    prices.AAPL = 33.37
     await run(await submit({ quantity: 777, limitPrice: 33.37 }))
     prices.AAPL = 40
-    await run(await submit({ side: 'SELL', quantity: 333, limitPrice: 35 }))
+    await run(await submit({ side: 'SELL', quantity: 333, limitPrice: 38 }))
     expect(await ledger('1200')).toBe(Number((await position()).cost_cents))
-    await run(await submit({ side: 'SELL', quantity: 444, limitPrice: 35 }))
+    await run(await submit({ side: 'SELL', quantity: 444, limitPrice: 38 }))
 
     expect(await position()).toMatchObject({ cost_cents: '0', avg_cost_micros: '0' })
     expect(await ledger('1200')).toBe(0)
     expect(await ledger('4000')).toBeLessThan(0) // a credit: income
-    expect(await ledger('1000')).toBe(-(await ledger('4000')) - (await ledger('5000')))
+    const fees = (await ledger('5000')) + (await ledger('5100'))
+    expect(await ledger('1000')).toBe(CASH - (await ledger('4000')) - fees)
   })
 
   it('rests a limit order until the market reaches it, and cancels an IOC that cannot trade', async () => {
@@ -133,6 +147,7 @@ describeDb('straight-through pipeline', () => {
   })
 
   it('holds the cash of a filled but unsettled buy against new orders', async () => {
+    prices.AAPL = 200
     await executeOrder(deps, await submit({ quantity: 3000, limitPrice: 200 }))
     const res = await request(app).post('/api/orders').send({
       clientOrderId: 'second', accountId: 'PAPER-001', symbol: 'IBM', side: 'BUY', orderType: 'LIMIT', quantity: 3000, limitPrice: 200,
@@ -154,6 +169,7 @@ describeDb('straight-through pipeline', () => {
       diagnosis: { source: 'runbook', proposedAction: 'SWEEP_FUNDS' },
     })
 
+    await moveCash(CASH)
     const url = (b, step) => `/api/ops/breaks/${b.id}/${step}`
     expect((await request(app).post(url(breaks[0], 'retry'))).body.kind).toBe('not_approved')
     for (const b of breaks) {
@@ -167,7 +183,7 @@ describeDb('straight-through pipeline', () => {
 
   it('leaves a retry that still cannot settle open, without a second break', async () => {
     const { executionIds } = await failedSettlement()
-    const again = await settleExecution({ ...deps, startingCashCents: 0 }, executionIds[0], { retry: true })
+    const again = await settleExecution(deps, executionIds[0], { retry: true })
     expect(again.status).toBe('FAILED')
     expect(await db.pg.one('SELECT attempts FROM settlements WHERE execution_id = $1', [executionIds[0]])).toEqual({ attempts: 2 })
     expect(await db.pg.one('SELECT count(*)::int AS n FROM ops_breaks')).toEqual({ n: executionIds.length })

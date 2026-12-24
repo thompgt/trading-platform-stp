@@ -12,7 +12,8 @@ import { OutboxRelay } from './events/outboxRelay.js'
 import { TOPICS } from './events/topics.js'
 import { startTracing } from './tracing.js'
 import { StpPipeline } from './pipeline/stpPipeline.js'
-import { lastClose } from './data/marketData.js'
+import { createQuotes } from './instruments/quotes.js'
+import { fundNewAccounts } from './books/funding.js'
 
 // Validate everything before opening a file handle or a socket. A misconfigured process that
 // starts and looks healthy is worse than one that refuses to, so this exits non-zero with
@@ -52,11 +53,14 @@ if (config.databaseUrl) {
   // Migrate before listening. A process that accepts traffic against a schema it has not
   // finished migrating will fail requests in ways that look like bugs in the routes.
   await migrate(pg, { logger })
+  await fundNewAccounts(pg, config.paperStartingCashCents)
 } else {
   logger.warn('DATABASE_URL is not set — the order domain is unavailable', {
     affected: '/api/orders',
   })
 }
+
+const quotes = pg ? createQuotes({ db, pg }) : null
 
 // Where committed domain events go. The relay is what moves them there: without it the
 // outbox fills and nothing downstream (the live blotter, settlement) ever hears of an order.
@@ -77,8 +81,8 @@ const pipeline = pg
   ? new StpPipeline({
       pg,
       eventBus,
-      lastPrice: (symbol) => lastClose(db, symbol),
-      startingCashCents: config.paperStartingCashCents,
+      quotes,
+      participation: config.fillParticipation,
       logger,
     })
   : null
@@ -118,7 +122,7 @@ const app = createApp(db, {
   isDraining: lifecycle.isDraining,
   logger,
   pg,
-  paperStartingCashCents: config.paperStartingCashCents,
+  quotes,
   eventBus,
 })
 streamHub = app.locals.streamHub

@@ -36,6 +36,8 @@ export function toApiOrder(row) {
     status: row.status,
     filledQuantity: Number(row.filled_quantity ?? 0),
     avgFillPrice: fromMicros(row.avg_fill_price),
+    expiresAt: toIso(row.expires_at),
+    lotIds: row.lot_ids ?? null,
     version: row.version,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
@@ -62,4 +64,4 @@ function toIso(value) {
 
 /** Every column `toApiOrder` reads, for RETURNING and SELECT lists. */
 export const ORDER_COLUMNS = `id, client_order_id, account_id, symbol, side, order_type, time_in_force,
-  quantity, limit_price, status, filled_quantity, avg_fill_price, version, created_at, updated_at`
+  quantity, limit_price, status, filled_quantity, avg_fill_price, expires_at, lot_ids, version, created_at, updated_at`

@@ -9,7 +9,7 @@ import { STRATEGY_KINDS } from '../simulation/strategyRunner.js'
 import { BAR_SIZES } from '../data/marketData.js'
 
 /** A non-empty ticker. Upper-casing stays in the handlers, which already do it. */
-const symbol = z.string().trim().min(1, 'symbol is required').max(20)
+const symbol = z.string().trim().min(1, 'symbol is required').max(32)
 
 /** `1h` is accepted because Yahoo does, and stored as the `60m` it is. */
 const interval = z
@@ -130,9 +130,24 @@ export const ORDER_STATUSES = [
   'PARTIALLY_FILLED',
   'FILLED',
   'CANCELLED',
+  'EXPIRED',
   'ALLOCATED',
   'SETTLED',
 ]
+
+const orderQuantity = z
+  .number({ message: 'quantity must be a number' })
+  .int('quantity must be a whole number')
+  .positive('quantity must be positive')
+  .max(1_000_000_000, 'quantity is implausibly large')
+
+const limitPrice = z
+  .number({ message: 'limitPrice must be a number' })
+  .positive('limitPrice must be positive')
+  .max(1_000_000, 'limitPrice is implausibly large')
+  .refine((p) => Math.abs(p * 1e6 - Math.round(p * 1e6)) < 1e-6, {
+    message: 'limitPrice has more than six decimal places',
+  })
 
 /**
  * A new order. Quantities are whole shares — the settlement maths (`notionalCents`) refuses
@@ -147,19 +162,10 @@ export const createOrderBody = z
     side: z.enum(['BUY', 'SELL'], { message: 'side must be BUY or SELL' }),
     orderType: z.enum(['MARKET', 'LIMIT'], { message: 'orderType must be MARKET or LIMIT' }),
     timeInForce: z.enum(['DAY', 'IOC', 'FOK', 'GTC']).default('DAY'),
-    quantity: z
-      .number({ message: 'quantity must be a number' })
-      .int('quantity must be a whole number of shares')
-      .positive('quantity must be positive')
-      .max(1_000_000_000, 'quantity is implausibly large'),
-    limitPrice: z
-      .number()
-      .positive('limitPrice must be positive')
-      .max(1_000_000, 'limitPrice is implausibly large')
-      .refine((p) => Math.abs(p * 1e6 - Math.round(p * 1e6)) < 1e-6, {
-        message: 'limitPrice has more than six decimal places',
-      })
-      .optional(),
+    quantity: orderQuantity,
+    limitPrice: limitPrice.optional(),
+    // Tax lots a sale takes first, in this order. Without it, the oldest go first.
+    lotIds: z.array(z.string().uuid('lotIds must be UUIDs')).min(1).max(100).optional(),
   })
   .refine((data) => data.orderType !== 'LIMIT' || data.limitPrice != null, {
     message: 'limitPrice is required for LIMIT orders',
@@ -169,6 +175,20 @@ export const createOrderBody = z
     message: 'limitPrice must not be set on a MARKET order',
     path: ['limitPrice'],
   })
+  .refine((data) => data.side === 'SELL' || data.lotIds == null, {
+    message: 'lotIds only apply to a SELL order',
+    path: ['lotIds'],
+  })
+
+export const amendOrderBody = z
+  .object({
+    quantity: orderQuantity.optional(),
+    limitPrice: limitPrice.optional(),
+    version: z.number().int().positive().optional(),
+  })
+  .refine((data) => data.quantity != null || data.limitPrice != null, { message: 'quantity or limitPrice is required' })
+
+export const cancelOrderBody = z.object({ reason: z.string().trim().min(1).max(500).optional() })
 
 export const listOrdersQuery = z.object({
   accountId: z.string().trim().min(1).max(50).optional(),

@@ -1,6 +1,12 @@
 import { evaluateRisk, DEFAULT_LIMITS } from '../agents/riskEngine.js'
-import { notionalCents, applyRate } from '../posttrade/money.js'
-import { BROKER_COMMISSION_RATE } from '../posttrade/realtimeSettlement.js'
+import { isDerivative, isMargined, untradableReason } from '../instruments/instrument.js'
+import { marginCents } from '../instruments/margin.js'
+import { computeFees } from '../posttrade/fees.js'
+import { formatDollars, valueCents } from '../posttrade/money.js'
+
+/** How far through the market a limit may be. Options are priced by a model, so they get more room. */
+export const PRICE_COLLAR = 0.1
+export const OPTION_PRICE_COLLAR = 0.5
 
 /**
  * The pre-trade risk gate: decide, before an order exists anywhere but the request, whether
@@ -11,78 +17,103 @@ import { BROKER_COMMISSION_RATE } from '../posttrade/realtimeSettlement.js'
  * rule that judges them.
  *
  * Checks, in the order a trader would want to hear about them:
- *   1. a price to judge the order at (the limit, or the last bar's close for a market order)
- *   2. buying power: a buy, with its estimated commission, must fit in available cash
- *   3. no short selling: a sell cannot exceed the shares held
- *   4. concentration after the fill, using the same limits as the replay's risk agent
+ *   1. the instrument is known and can be traded, and there is a market price to judge by
+ *   2. a limit is not so far through the market that it can only be a mistake
+ *   3. shares are not sold short; contracts may be, against margin
+ *   4. buying power covers the cost or margin, with fees
+ *   5. concentration, counting everything the account holds, unless the order reduces the position
  *
  * @param {object} input
- * @param {'BUY'|'SELL'} input.side
- * @param {number} input.quantity whole shares
- * @param {number|null} input.price dollars per share the order is judged at
- * @param {number} input.cashCents cash available to the account
- * @param {number} input.positionQty shares the account holds in this symbol now
  * @param {string} input.symbol
+ * @param {object|null} input.instrument
+ * @param {'BUY'|'SELL'} input.side
+ * @param {number} input.quantity whole shares or contracts
+ * @param {number|null} [input.limitPrice] dollars per unit; none for a market order
+ * @param {number|null} input.marketPrice
+ * @param {number|null} [input.underlyingPrice] for an option
+ * @param {number} input.availableCents what the account can still commit
+ * @param {number} input.equityCents what the whole account is worth
+ * @param {{ quantity: number, marginCents: number, pendingBuy: number, pendingSell: number }} input.position
+ * @param {string} input.today YYYY-MM-DD
  * @param {object} [limits]
- * @returns {{ decision: 'ACCEPT'|'REJECT', reasons: string[], alerts: object[], notionalCents: number|null }}
+ * @returns {{ decision: 'ACCEPT'|'REJECT', reasons: string[], alerts: object[], notionalCents: number|null, reservedCents: number }}
  */
-export function evaluatePreTrade(
-  { side, quantity, price, cashCents, positionQty, symbol },
-  limits = DEFAULT_LIMITS,
-) {
-  if (price == null || !(price > 0)) {
-    return {
-      decision: 'REJECT',
-      reasons: [
-        `No reference price for ${symbol}: a market order needs market data for the symbol ` +
-          '(ingest bars first), or send a limit order',
-      ],
-      alerts: [],
-      notionalCents: null,
-    }
+export function evaluatePreTrade(input, limits = DEFAULT_LIMITS) {
+  const { symbol, instrument, side, quantity, limitPrice = null, marketPrice, underlyingPrice = null } = input
+  const { availableCents, equityCents, position, today } = input
+  const refuse = (reason) => ({ decision: 'REJECT', reasons: [reason], alerts: [], notionalCents: null, reservedCents: 0 })
+
+  if (!instrument) return refuse(`Unknown symbol ${symbol}: fetch its market data, or add it as an instrument, first`)
+  const untradable = untradableReason(instrument, today)
+  if (untradable) return refuse(untradable)
+  if (!(marketPrice > 0)) {
+    return refuse(
+      isDerivative(instrument) && instrument.underlying
+        ? `No price for ${symbol}: fetch at least 21 daily bars for ${instrument.underlying} first`
+        : `No market price for ${symbol}: fetch its market data first`,
+    )
   }
 
-  const notional = notionalCents(quantity, price)
+  const { multiplier, assetClass } = instrument
+  const buying = side === 'BUY'
+  const price = limitPrice ?? marketPrice
+  const notional = valueCents(quantity, price, multiplier)
   const reasons = []
   // A fill has to be worth at least a cent, or there is nothing to post to the ledger.
   if (price < 0.01) reasons.push(`Price ${price} is below the $0.01 minimum`)
 
-  if (side === 'BUY') {
-    const required = notional + applyRate(notional, BROKER_COMMISSION_RATE)
-    if (required > cashCents) {
+  if (limitPrice != null) {
+    const collar = assetClass === 'OPTION' ? OPTION_PRICE_COLLAR : PRICE_COLLAR
+    const through = buying ? limitPrice / marketPrice - 1 : 1 - limitPrice / marketPrice
+    if (through > collar + 1e-9) {
       reasons.push(
-        `Insufficient buying power: needs ${dollars(required)} including commission, ` +
-          `${dollars(cashCents)} available`,
+        `Limit $${limitPrice} is ${(through * 100).toFixed(0)}% ${buying ? 'above' : 'below'} the market ` +
+          `($${marketPrice}): the most allowed is ${collar * 100}%`,
       )
     }
-  } else if (quantity > positionQty) {
-    reasons.push(`Short selling is not allowed: selling ${quantity} ${symbol}, holding ${positionQty}`)
   }
 
-  // Judge concentration on the position the account would hold if this order filled.
-  const postTradeQty = positionQty + (side === 'BUY' ? quantity : -quantity)
-  const postTradeCashCents = cashCents + (side === 'BUY' ? -notional : notional)
+  // Trading against the position closes it; only what is left over opens a new one.
+  const closable = Math.max(0, buying ? -position.quantity - position.pendingBuy : position.quantity - position.pendingSell)
+  const closing = Math.min(quantity, closable)
+  const opening = quantity - closing
+  if (!buying && opening > 0 && !isDerivative(instrument)) {
+    reasons.push(`Short selling is not allowed: selling ${quantity} ${symbol}, holding ${closable}`)
+  }
+
+  const fees = computeFees({ side, qty: quantity, grossCents: notional, assetClass }).totalCents
+  const openingMargin = marginCents(instrument, buying ? opening : -opening, { price, underlyingPrice })
+  const releasedMargin =
+    closing > 0 ? Math.floor((position.marginCents * closing) / Math.abs(position.quantity)) : 0
+  let needed
+  if (isMargined(instrument)) needed = openingMargin + fees - releasedMargin
+  else if (buying) needed = notional + fees - releasedMargin
+  else needed = opening === 0 ? 0 : openingMargin + fees - valueCents(opening, price, multiplier)
+  const reservedCents = Math.max(0, needed)
+  if (reservedCents > Math.max(0, availableCents)) {
+    const including = openingMargin > 0 ? 'margin and commission' : 'commission'
+    reasons.push(
+      `Insufficient buying power: needs ${formatDollars(reservedCents)} including ${including}, ` +
+        `${formatDollars(availableCents)} available`,
+    )
+  }
+
+  // Judged on the position the account would hold if this and its other orders this way filled.
+  const before = position.quantity + (buying ? position.pendingBuy : -position.pendingSell)
+  const after = Math.abs(before + (buying ? quantity : -quantity))
   const alerts = evaluateRisk(
     {
       symbol,
-      cash: postTradeCashCents / 100,
-      position: postTradeQty,
-      currentPrice: price,
+      cash: (equityCents - valueCents(after, marketPrice, multiplier)) / 100,
+      position: after * multiplier,
+      currentPrice: marketPrice,
     },
     limits,
   )
-  for (const alert of alerts) {
-    if (alert.severity === 'high') reasons.push(alert.message)
+  // Getting smaller is always allowed: refusing it would trap the account in the position.
+  if (after > Math.abs(before)) {
+    for (const alert of alerts) if (alert.severity === 'high') reasons.push(alert.message)
   }
 
-  return {
-    decision: reasons.length > 0 ? 'REJECT' : 'ACCEPT',
-    reasons,
-    alerts,
-    notionalCents: notional,
-  }
-}
-
-function dollars(cents) {
-  return `$${(cents / 100).toFixed(2)}`
+  return { decision: reasons.length > 0 ? 'REJECT' : 'ACCEPT', reasons, alerts, notionalCents: notional, reservedCents }
 }

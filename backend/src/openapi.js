@@ -43,7 +43,8 @@ const schemas = {
     side: { enum: ['BUY', 'SELL'] }, orderType: { enum: ['MARKET', 'LIMIT'] },
     timeInForce: { enum: ['DAY', 'IOC', 'FOK', 'GTC'] },
     quantity: num, limitPrice: nullable('number'), status: { enum: requests.ORDER_STATUSES },
-    filledQuantity: num, avgFillPrice: nullable('number'), version: { type: 'integer' },
+    filledQuantity: num, avgFillPrice: nullable('number'), expiresAt: { type: ['string', 'null'], format: 'date-time' },
+    lotIds: { type: ['array', 'null'], items: text }, version: { type: 'integer' },
     createdAt: time, updatedAt: time,
   }),
   OrderEvent: object({
@@ -96,6 +97,8 @@ export const OPERATIONS = [
     ok: object({ orders: list('Order'), total: num, limit: num, offset: num }), errors: [400, 503],
   }],
   ['get', '/api/orders/{id}', 'Orders', 'One order', { ok: object({ order: ref('Order') }), errors: [400, 404, 503] }],
+  ['patch', '/api/orders/{id}', 'Orders', 'Amend an open order\'s quantity, limit price or both', { body: requests.amendOrderBody, ok: orderResult, errors: [400, 404, 409, 422, 503] }],
+  ['post', '/api/orders/{id}/cancel', 'Orders', 'Cancel what is left of an open order', { body: requests.cancelOrderBody, ok: object({ order: ref('Order') }), errors: [400, 404, 409, 503] }],
   ['get', '/api/orders/{id}/events', 'Orders', 'Every state change of an order', { ok: object({ events: list('OrderEvent') }), errors: [400, 404, 503] }],
   ['get', '/api/events/stream', 'Orders', 'Order, fill, settlement and break events as they happen (Server-Sent Events)', { type: 'text/event-stream', errors: [503] }],
 

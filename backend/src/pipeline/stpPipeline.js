@@ -12,15 +12,16 @@ const SWEEP_LIMIT = 1000
  *
  * Postgres is the work queue; events are only wake-ups. An event makes the next step start at
  * once, and a periodic sweep picks up whatever has no event coming: work left by a crash, a
- * message the broker or a handler dropped, and limit orders waiting for the price to move.
+ * message the broker or a handler dropped, orders waiting for the price to move or for more
+ * volume, DAY orders whose session has closed, and trades reaching their settlement date.
  * Both steps lock and re-check their row, so an event and a sweep — or two instances — landing
  * on the same work do it once.
  */
 export class StpPipeline {
-  constructor({ pg, eventBus, lastPrice, startingCashCents, sweepMs = 5_000, logger = defaultLogger }) {
+  constructor({ pg, eventBus, quotes, participation, now, sweepMs = 5_000, logger = defaultLogger }) {
     this.pg = pg
     this.eventBus = eventBus
-    this.deps = { pg, lastPrice, startingCashCents }
+    this.deps = { pg, quotes, participation, now }
     this.sweepMs = sweepMs
     this.logger = logger
     this.running = false
@@ -34,7 +35,7 @@ export class StpPipeline {
     this._schedule(0)
     this.unsubscribers.push(
       await this.eventBus.subscribe(TOPICS.ORDERS_EVENTS, 'stp-execution', (event) => {
-        if (event.eventType === 'ORDER_WORKING') return this.track(this.execute(event.aggregateId, event.metadata))
+        if (['ORDER_WORKING', 'ORDER_AMENDED'].includes(event.eventType)) return this.track(this.execute(event.aggregateId, event.metadata))
       }),
       await this.eventBus.subscribe(TOPICS.EXECUTIONS_FILLS, 'stp-settlement', (event) => {
         if (event.eventType === 'FILL_CAPTURED') return this.track(this.settle(event.payload.fill.id, event.metadata))
@@ -97,12 +98,15 @@ export class StpPipeline {
   async sweep() {
     try {
       const orders = await this.pg.query(
-        `SELECT id FROM orders WHERE status = 'WORKING' ORDER BY created_at LIMIT ${SWEEP_LIMIT}`,
+        `SELECT id FROM orders WHERE status IN ('WORKING', 'PARTIALLY_FILLED')
+          ORDER BY COALESCE(expires_at <= now(), false) DESC, created_at LIMIT ${SWEEP_LIMIT}`,
       )
       for (const { id } of orders) await this.execute(id)
       const fills = await this.pg.query(
         `SELECT e.id FROM executions e LEFT JOIN settlements s ON s.execution_id = e.id
-          WHERE s.execution_id IS NULL ORDER BY e.executed_at, e.created_at LIMIT ${SWEEP_LIMIT}`,
+          WHERE s.execution_id IS NULL
+             OR (s.status = 'PENDING' AND s.settle_on <= (now() AT TIME ZONE 'America/New_York')::date)
+          ORDER BY e.executed_at, e.created_at LIMIT ${SWEEP_LIMIT}`,
       )
       for (const { id } of fills) await this.settle(id)
     } catch (err) {

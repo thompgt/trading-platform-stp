@@ -64,7 +64,6 @@ export async function executeCopilotTool(name, params = {}, { pg } = {}) {
         return {
           found: true,
           accountId: params.accountId,
-          // Movements posted to the ledger only; the paper starting balance is configuration.
           ledgerCashCents: Number(cash.cents),
           positions: positions.map((p) => ({
             symbol: p.symbol,
