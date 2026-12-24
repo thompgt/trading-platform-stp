@@ -976,7 +976,7 @@ Reporting charts and the Agent Activity roster are still sample data.
 - **Orders run straight through to settlement.** `POST /api/orders` validates an
   order, runs it through pre-trade risk (buying power net of working buys and margin, no short
   selling of shares, concentration across all holdings, a limit price no more than 10% through the
-  market; an order that only reduces a position is not stopped by concentration) and records
+  market, or 50% for options; an order that only reduces a position is not stopped by concentration) and records
   `NEW → PENDING_RISK → WORKING` or `REJECTED` in `order_events` and the outbox, in one
   transaction. Retries are idempotent (`Idempotency-Key`, or the account's `clientOrderId`).
   `GET /api/orders`, `/api/orders/:id` and `/api/orders/:id/events` read it back, and
