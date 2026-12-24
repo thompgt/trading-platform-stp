@@ -30,11 +30,22 @@ export function openDatabase(path) {
   opening.catch(() => {}) // reported by the first query, not as an unhandled rejection
   let lastTransaction = Promise.resolve()
 
+  /** The last statement sent down each connection. */
+  const last = { conn: Promise.resolve(), writer: Promise.resolve() }
+
+  /**
+   * One statement at a time per connection. Two at once on the same one make the driver fail
+   * now and then with no reason given ("Failed to execute prepared statement").
+   */
   async function timed(connection, sql, params, query) {
     const end = duckdbQueryDuration.startTimer({ operation: operationOf(sql) })
-    try {
+    const result = last[connection].then(async () => {
       const conn = (await opening)[connection]
-      return await query(conn, params.length > 0 ? params.map(toDuck) : undefined)
+      return query(conn, params.length > 0 ? params.map(toDuck) : undefined)
+    })
+    last[connection] = result.catch(() => {})
+    try {
+      return await result
     } finally {
       end()
     }
@@ -74,6 +85,7 @@ export function openDatabase(path) {
     async close() {
       const { instance, conn, writer } = await opening
       await lastTransaction
+      await last.conn
       conn.closeSync()
       writer.closeSync()
       instance.closeSync()
