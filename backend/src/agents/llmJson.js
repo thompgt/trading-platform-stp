@@ -1,6 +1,7 @@
 import { SpanKind } from '@opentelemetry/api'
 import { z } from 'zod'
 import { withSpan } from '../tracing.js'
+import { logger } from '../lib/logger.js'
 import { getGroqClient, getGroqModel } from './groqClient.js'
 import {
   llmRequestsTotal,
@@ -48,7 +49,36 @@ export function callGroqForJson(request) {
     'gen_ai.request.model': model,
     'gen_ai.agent.name': request.agent ?? 'unknown',
   }
-  return withSpan(`chat ${model}`, { kind: SpanKind.CLIENT, attributes }, (span) => requestJson(request, span))
+  return withSpan(`chat ${model}`, { kind: SpanKind.CLIENT, attributes }, async (span) => {
+    const startedAt = Date.now()
+    const record = { agent: request.agent ?? 'unknown', provider: 'groq', model, messages: [], attempts: 0, inputTokens: 0, outputTokens: 0 }
+    try {
+      const result = await requestJson(request, span, record)
+      await keepRecord({ ...record, outcome: 'SUCCESS', error: null, latencyMs: Date.now() - startedAt })
+      return result
+    } catch (err) {
+      const outcome = err instanceof LlmTimeoutError ? 'TIMEOUT' : err instanceof LlmValidationError ? 'INVALID' : 'ERROR'
+      // Nothing was asked if there was no client to ask with.
+      if (record.messages.length > 0) await keepRecord({ ...record, outcome, error: err.message, latencyMs: Date.now() - startedAt })
+      throw err
+    }
+  })
+}
+
+let interactionRecorder = null
+
+/** Where to keep every question and answer. The server installs one when it has Postgres. */
+export function setInteractionRecorder(recorder) {
+  interactionRecorder = recorder
+}
+
+/** An answer already paid for is still returned when its record cannot be written; the failure is logged. */
+async function keepRecord(record) {
+  try {
+    await interactionRecorder?.(record)
+  } catch (err) {
+    logger.error('an AI interaction could not be recorded', { err, agent: record.agent })
+  }
 }
 
 /** What was asked and answered goes into traces only on request: it can hold account data. */
@@ -88,7 +118,7 @@ async function requestJson({
   agent = 'unknown',
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   deadlineMs = DEFAULT_DEADLINE_MS,
-}, span) {
+}, span, record) {
   const groq = client ?? getGroqClient()
   const model = getGroqModel()
   // Spans the whole call including retries — that's the latency a user actually waits.
@@ -98,6 +128,8 @@ async function requestJson({
     { role: 'system', content: `${systemPrompt}\n\nRespond with a single JSON object only, no prose, no markdown fences. It must match this JSON Schema, with these exact field names:\n${JSON.stringify(z.toJSONSchema(schema, { unrepresentable: 'any' }))}` },
     { role: 'user', content: userPrompt },
   ]
+
+  record.messages = messages
 
   let lastError = null
   const usage = { input: 0, output: 0 }
@@ -120,6 +152,7 @@ async function requestJson({
         )
       }
 
+      record.attempts = attempt
       let completion
       try {
         completion = await groq.chat.completions.create(
@@ -147,6 +180,7 @@ async function requestJson({
 
       const raw = completion.choices?.[0]?.message?.content ?? ''
       recordAttempt(span, agent, usage, { attempt, completion, messages, raw })
+      Object.assign(record, { inputTokens: usage.input, outputTokens: usage.output })
 
       let parsed
       try {
@@ -162,6 +196,7 @@ async function requestJson({
 
       const result = schema.safeParse(parsed)
       if (result.success) {
+        messages.push({ role: 'assistant', content: raw })
         endTimer()
         llmRequestsTotal.inc({ agent, outcome: 'success' })
         return { data: result.data, attempts: attempt, raw }
