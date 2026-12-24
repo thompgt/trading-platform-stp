@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { randomUUID } from 'node:crypto'
-import { loadBars } from '../data/marketData.js'
+import { loadBars, loadTotalReturnBars } from '../data/marketData.js'
 import { SimulationEngine } from '../simulation/engine.js'
 import { computePerformance, inferPeriodsPerYear } from '../analytics/performance.js'
 import { evaluateRisk } from '../agents/riskEngine.js'
@@ -104,13 +104,14 @@ export function simulationRouter(db) {
   const router = Router()
 
   router.post('/start', validate(startSessionBody), async (req, res, next) => {
-    const { symbol, start, end, strategy, startingCash } = req.body
+    const { symbol, start, end, interval, adjust, strategy, startingCash } = req.body
 
     try {
-      const bars = await loadBars(db, symbol, { start, end })
+      const load = adjust === 'total_return' ? loadTotalReturnBars : loadBars
+      const bars = await load(db, symbol, { start, end, interval })
       if (bars.length === 0) {
         return res.status(404).json({
-          error: `No cached bars for ${symbol} in that range — call POST /api/data/fetch first`,
+          error: `No cached ${interval} bars for ${symbol} in that range — call POST /api/data/fetch first`,
         })
       }
       const engine = new SimulationEngine(bars, { strategy, startingCash })

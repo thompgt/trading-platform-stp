@@ -76,7 +76,12 @@ export const OPERATIONS = [
 
   ['get', '/api/data/symbols', 'Market data', 'Symbols with stored bars'],
   ['post', '/api/data/fetch', 'Market data', 'Fetch bars from Yahoo Finance and store them', { body: requests.fetchBarsBody, errors: [400, 502] }],
-  ['get', '/api/data/bars/{symbol}', 'Market data', 'Stored bars for a symbol', { query: range }],
+  ['get', '/api/data/bars/{symbol}', 'Market data', 'Stored bars for a symbol', {
+    query: Object.entries(jsonSchema(requests.barsQuery).properties).map(([name, schema]) => query(name, schema)), errors: [400],
+  }],
+  ['get', '/api/data/quality', 'Market data', 'Gaps, spikes, impossible prices and stale series in the daily bars', {
+    query: [query('symbol', text, 'Defaults to every stored symbol')], errors: [400],
+  }],
   ['get', '/api/analytics/signals', 'Market data', 'Current technical signals', {
     query: [query('symbols', text, 'Comma-separated; defaults to the stored symbols'), query('lookback', { type: 'integer' }), query('trendLength', { type: 'integer' })],
   }],

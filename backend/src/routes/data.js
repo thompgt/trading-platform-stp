@@ -1,8 +1,11 @@
 import { Router } from 'express'
-import { fetchBars, storeBars, loadBars, listCachedSymbols } from '../data/marketData.js'
+import {
+  fetchMarketData, storeBars, loadBars, loadTotalReturnBars, listCachedSymbols,
+} from '../data/marketData.js'
+import { checkBars } from '../data/quality.js'
 import { barsIngestedTotal, marketDataFetchDuration } from '../metrics/registry.js'
 import { validate } from '../middleware/validate.js'
-import { fetchBarsBody } from '../schemas/requests.js'
+import { barsQuery, fetchBarsBody, qualityQuery } from '../schemas/requests.js'
 import { httpError } from '../middleware/errors.js'
 
 export function dataRouter(db) {
@@ -19,13 +22,12 @@ export function dataRouter(db) {
 
   router.post('/fetch', validate(fetchBarsBody), async (req, res, next) => {
     const { symbol, period1, period2, interval } = req.body
-    const intervalLabel = interval || '1d'
-    const endTimer = marketDataFetchDuration.startTimer({ interval: intervalLabel })
+    const endTimer = marketDataFetchDuration.startTimer({ interval })
     try {
-      const bars = await fetchBars(symbol, { period1, period2, interval })
+      const { bars, dividends } = await fetchMarketData(symbol, { period1, period2, interval })
       endTimer({ outcome: 'success' })
-      const count = await storeBars(db, bars)
-      barsIngestedTotal.inc({ symbol: symbol.toUpperCase(), interval: intervalLabel }, count)
+      const count = await storeBars(db, bars, { dividends })
+      barsIngestedTotal.inc({ symbol: symbol.toUpperCase(), interval }, count)
       res.json({ symbol: symbol.toUpperCase(), storedBars: count })
     } catch (err) {
       // Recorded too — an upstream that fails slowly is exactly what the latency panel
@@ -42,13 +44,24 @@ export function dataRouter(db) {
     }
   })
 
-  router.get('/bars/:symbol', async (req, res, next) => {
+  router.get('/bars/:symbol', validate(barsQuery, 'query'), async (req, res, next) => {
     try {
-      const bars = await loadBars(db, req.params.symbol, {
-        start: req.query.start,
-        end: req.query.end,
-      })
-      res.json({ symbol: req.params.symbol.toUpperCase(), bars })
+      const { adjust, ...range } = req.validatedQuery
+      const load = adjust === 'total_return' ? loadTotalReturnBars : loadBars
+      const bars = await load(db, req.params.symbol, range)
+      res.json({ symbol: req.params.symbol.toUpperCase(), interval: range.interval, adjust, bars })
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.get('/quality', validate(qualityQuery, 'query'), async (req, res, next) => {
+    try {
+      const { symbol } = req.validatedQuery
+      const symbols = symbol ? [symbol] : (await listCachedSymbols(db, { interval: '1d' })).map((s) => s.symbol)
+      const issues = []
+      for (const s of symbols) issues.push(...checkBars(s, await loadBars(db, s)))
+      res.json({ symbols, issues })
     } catch (err) {
       next(err)
     }

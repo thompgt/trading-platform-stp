@@ -6,9 +6,19 @@
  */
 import { z } from 'zod'
 import { STRATEGY_KINDS } from '../simulation/strategyRunner.js'
+import { BAR_SIZES } from '../data/marketData.js'
 
 /** A non-empty ticker. Upper-casing stays in the handlers, which already do it. */
 const symbol = z.string().trim().min(1, 'symbol is required').max(20)
+
+/** `1h` is accepted because Yahoo does, and stored as the `60m` it is. */
+const interval = z
+  .enum([...BAR_SIZES, '1h'], { message: `interval must be one of ${BAR_SIZES.join(', ')}` })
+  .transform((v) => (v === '1h' ? '60m' : v))
+  .default('1d')
+
+/** `total_return` reinvests dividends, so a series reflects what a holder earned. */
+const adjust = z.enum(['price', 'total_return'], { message: 'adjust must be price or total_return' }).default('price')
 
 /**
  * Cursor movements are counts of bars. A fractional `n` used to flow straight into
@@ -42,8 +52,17 @@ export const fetchBarsBody = z.object({
   symbol,
   period1: z.union([z.string().min(1), z.date()], { message: 'period1 is required' }),
   period2: z.union([z.string().min(1), z.date()], { message: 'period2 is required' }),
-  interval: z.string().min(1).optional(),
+  interval,
 })
+
+export const barsQuery = z.object({
+  start: z.string().min(1).optional(),
+  end: z.string().min(1).optional(),
+  interval,
+  adjust,
+})
+
+export const qualityQuery = z.object({ symbol: symbol.transform((s) => s.toUpperCase()).optional() })
 
 // --- /api/simulation ------------------------------------------------------------------
 
@@ -51,6 +70,8 @@ export const startSessionBody = z.object({
   symbol,
   start: z.string().min(1).optional(),
   end: z.string().min(1).optional(),
+  interval,
+  adjust,
   strategy: strategyDefinition.nullish(),
   startingCash: z.number().positive('startingCash must be positive').optional(),
 })
