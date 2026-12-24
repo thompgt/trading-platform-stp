@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { getGroqClient, getGroqModel } from './groqClient.js'
 import {
   llmRequestsTotal,
@@ -52,7 +53,7 @@ export async function callGroqForJson({
   const endTimer = llmRequestDuration.startTimer({ agent })
 
   const messages = [
-    { role: 'system', content: `${systemPrompt}\n\nRespond with a single JSON object only, no prose, no markdown fences.` },
+    { role: 'system', content: `${systemPrompt}\n\nRespond with a single JSON object only, no prose, no markdown fences. It must match this JSON Schema, with these exact field names:\n${JSON.stringify(z.toJSONSchema(schema, { unrepresentable: 'any' }))}` },
     { role: 'user', content: userPrompt },
   ]
 
