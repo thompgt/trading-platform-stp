@@ -196,6 +196,13 @@ export const llmValidationRetriesTotal = new Counter({
   registers: [register],
 })
 
+export const llmTokensTotal = new Counter({
+  name: 'stp_llm_tokens_total',
+  help: 'Tokens used by Groq calls, retries included, by agent and direction (input, output)',
+  labelNames: ['agent', 'direction'],
+  registers: [register],
+})
+
 export const riskAlertsTotal = new Counter({
   name: 'stp_risk_alerts_total',
   help: 'Risk alerts raised by the deterministic risk engine, by severity and agent',

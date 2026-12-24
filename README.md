@@ -544,6 +544,7 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `DUCKDB_PATH` | backend env | `./data/market.duckdb` | Bar cache file |
 | `DATABASE_URL` | `backend/.env` | — | Postgres for the order domain; optional in dev, **required in production** |
 | `ARCHIVE_DIR` | backend env | `./data/archive` | Where `npm run archive` writes Parquet files |
+| `LLM_TRACE_CONTENT` | backend env | `false` | Include questions and model answers in traces |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | backend env | — | OTLP/HTTP address traces are sent to; unset, nothing is traced |
 | `PG_POOL_MAX` | backend env | `10` | Postgres pool size |
 | `PAPER_STARTING_CASH` | backend env | `1000000` | Paper capital each account starts with, in whole dollars |
@@ -596,8 +597,14 @@ With `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`, the backend sends Open
 any OTLP collector there, such as [Jaeger](https://www.jaegertracing.io/download/), which is free
 and runs as a single binary (UI on port 16686). One trace follows an order from the request through
 risk, every fill and settlement, with its SQL statements: the trace context travels in the outbox
-event, so the link survives the event bus. LLM calls are traced too, without their prompts. Work
+event, so the link survives the event bus. Work
 picked up by the recovery sweep instead of an event is not traced.
+
+Every model call is a span too, named and labelled by OpenTelemetry's GenAI conventions: agent,
+model, attempts, tokens used, and why an answer was rejected. Questions and answers are left out,
+because they can hold account data; `LLM_TRACE_CONTENT=true` includes them. A collector that needs
+a login takes it from the standard `OTEL_EXPORTER_OTLP_HEADERS`. Tokens are also counted in
+Prometheus, as `stp_llm_tokens_total`.
 
 ### Schema migrations
 
