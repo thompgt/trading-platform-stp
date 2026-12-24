@@ -13,6 +13,7 @@
  * The pool is instrumented the same way DuckDB is, because a saturated pool and a slow query
  * look identical from the outside and have opposite fixes.
  */
+import { withChildSpan } from '../tracing.js'
 import pg from 'pg'
 import { pgQueryDuration, pgPoolConnections, pgPoolWaiting } from '../metrics/registry.js'
 
@@ -28,6 +29,12 @@ types.setTypeParser(types.builtins.INT8, (value) => (value === null ? null : Str
 /** First SQL keyword, used as the metric's `operation` label — same reasoning as DuckDB's. */
 function operationOf(sql) {
   return sql.trim().split(/\s+/, 1)[0].toUpperCase() || 'UNKNOWN'
+}
+
+/** A span per statement. Parameters are bound, so the text never carries values. */
+function traced(sql, run) {
+  const operation = operationOf(sql)
+  return withChildSpan(`postgres ${operation}`, { 'db.system.name': 'postgresql', 'db.operation.name': operation, 'db.query.text': sql }, run)
 }
 
 /**
@@ -66,7 +73,7 @@ export function createPostgres({ connectionString, max = 10, logger = console } 
   async function query(sql, params = []) {
     const end = pgQueryDuration.startTimer({ operation: operationOf(sql) })
     try {
-      const result = await pool.query(sql, params)
+      const result = await traced(sql, () => pool.query(sql, params))
       return result.rows
     } finally {
       end()
@@ -96,13 +103,13 @@ export function createPostgres({ connectionString, max = 10, logger = console } 
         query: async (sql, params = []) => {
           const end = pgQueryDuration.startTimer({ operation: operationOf(sql) })
           try {
-            return (await client.query(sql, params)).rows
+            return (await traced(sql, () => client.query(sql, params))).rows
           } finally {
             end()
           }
         },
         one: async (sql, params = []) => {
-          const rows = (await client.query(sql, params)).rows
+          const rows = (await traced(sql, () => client.query(sql, params))).rows
           if (rows.length > 1) throw new Error(`Expected at most one row, got ${rows.length}`)
           return rows[0] ?? null
         },

@@ -17,6 +17,7 @@ import { apiKeyAuth } from './middleware/auth.js'
 import { securityHeaders } from './middleware/securityHeaders.js'
 import { rateLimit } from './middleware/rateLimit.js'
 import { openApiRouter } from './openapi.js'
+import { traceRequests } from './tracing.js'
 import { requestLog } from './middleware/requestLog.js'
 import { errorHandler } from './middleware/errors.js'
 import { logger as defaultLogger } from './lib/logger.js'
@@ -64,6 +65,7 @@ export function createApp(
 
   // First in the chain: everything after this point can log against the request's id.
   app.use(requestLog({ logger }))
+  app.use(traceRequests())
   app.use(securityHeaders())
   // An explicit allowlist, not `cors()`. The default is a wildcard, which on an API that
   // proxies a paid LLM key and serves ledgers means any page on the internet can spend the

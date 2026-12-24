@@ -10,6 +10,7 @@ import { createLogger } from './lib/logger.js'
 import { createEventBus } from './events/eventBus.js'
 import { OutboxRelay } from './events/outboxRelay.js'
 import { TOPICS } from './events/topics.js'
+import { startTracing } from './tracing.js'
 import { StpPipeline } from './pipeline/stpPipeline.js'
 import { lastClose } from './data/marketData.js'
 
@@ -32,6 +33,8 @@ const logger = createLogger({ level: config.logLevel, format: config.logFormat }
 // Node process metrics (CPU, memory, event-loop lag, GC) — started here rather than in
 // createApp so importing the app under test doesn't install process-wide collectors.
 enableDefaultMetrics()
+
+const stopTracing = config.otlpEndpoint ? startTracing({ endpoint: config.otlpEndpoint }) : null
 
 const db = openDatabase(config.dbPath)
 await initSchema(db)
@@ -96,6 +99,7 @@ const lifecycle = createLifecycle({
     () => streamHub?.close(),
     () => eventBus.close(),
     ...(pg ? [() => pg.close()] : []),
+    ...(stopTracing ? [stopTracing] : []),
   ],
   drainMs: config.drainMs,
   shutdownTimeoutMs: config.shutdownTimeoutMs,

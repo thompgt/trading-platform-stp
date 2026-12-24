@@ -150,6 +150,8 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
     paperStartingCashCents:
       readInt(env, 'PAPER_STARTING_CASH', 1_000_000, { min: 0, max: 1_000_000_000_000 }, problems) * 100,
     eventBus: env.EVENT_BUS || 'memory',
+    // Where traces are sent, as an OTLP/HTTP base URL. Unset, nothing is traced or sent.
+    otlpEndpoint: env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim() || null,
     kafkaBrokers: (env.KAFKA_BROKERS || '')
       .split(',')
       .map((b) => b.trim())
@@ -168,6 +170,10 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
         problems.push(`KAFKA_BROKERS entry "${broker}" must be host:port`)
       }
     }
+  }
+
+  if (config.otlpEndpoint && !/^https?:$/.test(URL.parse(config.otlpEndpoint)?.protocol ?? '')) {
+    problems.push(`OTEL_EXPORTER_OTLP_ENDPOINT must be an http(s) URL, got "${config.otlpEndpoint}"`)
   }
 
   if (config.databaseUrl) {

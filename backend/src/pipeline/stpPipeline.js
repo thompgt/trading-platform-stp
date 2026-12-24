@@ -1,6 +1,7 @@
 import { TOPICS } from '../events/topics.js'
 import { logger as defaultLogger } from '../lib/logger.js'
 import { pipelineErrorsTotal, pipelineOutcomesTotal } from '../metrics/registry.js'
+import { withSpan } from '../tracing.js'
 import { executeOrder } from './executeOrder.js'
 import { settleExecution } from './settleExecution.js'
 
@@ -33,10 +34,10 @@ export class StpPipeline {
     this._schedule(0)
     this.unsubscribers.push(
       await this.eventBus.subscribe(TOPICS.ORDERS_EVENTS, 'stp-execution', (event) => {
-        if (event.eventType === 'ORDER_WORKING') return this.track(this.execute(event.aggregateId))
+        if (event.eventType === 'ORDER_WORKING') return this.track(this.execute(event.aggregateId, event.metadata))
       }),
       await this.eventBus.subscribe(TOPICS.EXECUTIONS_FILLS, 'stp-settlement', (event) => {
-        if (event.eventType === 'FILL_CAPTURED') return this.track(this.settle(event.payload.fill.id))
+        if (event.eventType === 'FILL_CAPTURED') return this.track(this.settle(event.payload.fill.id, event.metadata))
       }),
     )
   }
@@ -74,12 +75,23 @@ export class StpPipeline {
     }
   }
 
-  execute(orderId) {
-    return this._step('execution', orderId, () => executeOrder(this.deps, orderId))
+  /** With an event's metadata, the step continues that order's trace; a sweep has none to join. */
+  _traced(name, attributes, carrier, fn) {
+    return carrier?.traceparent ? withSpan(name, { attributes, carrier }, fn) : fn()
   }
 
-  settle(executionId) {
-    return this._step('settlement', executionId, () => settleExecution(this.deps, executionId))
+  execute(orderId, carrier) {
+    return this._step('execution', orderId, () =>
+      this._traced('execute order', { 'stp.order_id': orderId }, carrier, () => executeOrder(this.deps, orderId)),
+    )
+  }
+
+  settle(executionId, carrier) {
+    return this._step('settlement', executionId, () =>
+      this._traced('settle fill', { 'stp.execution_id': executionId }, carrier, () =>
+        settleExecution(this.deps, executionId),
+      ),
+    )
   }
 
   async sweep() {
