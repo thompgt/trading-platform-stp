@@ -72,7 +72,7 @@ README describes what is actually built and running.
   applied in order, exactly once, inside one transaction, guarded by a `pg_advisory_xact_lock`
   so a rolling deploy cannot have two instances applying the same file, and checksummed so
   editing an already-applied migration fails loudly instead of forking the schema
-- **DuckDB** as an embedded analytical store; promise wrapper over the callback driver,
+- **DuckDB** as an embedded analytical store; thin wrapper over the official `@duckdb/node-api` driver,
   idempotent `INSERT OR REPLACE` upserts keyed on `(symbol, ts)`, schema bootstrap on boot
 - Batched, transactional ingestion — 500 rows per statement inside one transaction, so an
   intraday range does not queue tens of thousands of sequential writes on the single shared
@@ -791,7 +791,7 @@ and fail. Postgres keeps its data on the `postgres-data` named volume and publis
 `POSTGRES_PORT` (5432) for `psql`; nothing in the stack needs that port, since the backend
 reaches it over the compose network by service name.
 
-Both images are multi-stage. The backend build stage carries python3/make/g++ for DuckDB's
+Both images are multi-stage. The backend build stage still carries python3/make/g++, which the old DuckDB driver needed for its
 native addon so a build never depends on a matching prebuild existing, and the runtime stage
 ships neither; it runs as the unprivileged `node` user, keeps the DuckDB file on a named
 volume rather than in a layer, and declares a `HEALTHCHECK` so Compose can tell "started"
