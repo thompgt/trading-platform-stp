@@ -66,7 +66,7 @@ export function analyticsRouter(db) {
     try {
       let symbols = parseSymbols(req.query.symbols)
       if (!symbols) {
-        const cached = await listCachedSymbols(db)
+        const cached = await listCachedSymbols(db, { interval: '1d' })
         symbols = cached.slice(0, DEFAULT_SYMBOL_LIMIT).map((s) => s.symbol)
       }
 

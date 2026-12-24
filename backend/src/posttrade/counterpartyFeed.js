@@ -16,7 +16,7 @@
  * a break has to show the same break when it is re-run.
  */
 import { notionalCents, sumCents } from './money.js'
-import { computeFees } from './enrichment.js'
+import { computeFees } from './fees.js'
 
 /**
  * Build the counterparty advice for each enriched trade.

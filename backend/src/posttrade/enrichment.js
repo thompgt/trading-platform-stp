@@ -18,7 +18,8 @@
  *    quantity, no SSI on file — does not throw away the rest of the batch. It goes to a
  *    repair queue as a structured exception, the way it would land on an ops desk.
  */
-import { notionalCents, applyRate, sumCents, toCents } from './money.js'
+import { notionalCents } from './money.js'
+import { computeFees } from './fees.js'
 import { addBusinessDays, isoDate, startOfUtcDay } from './calendar.js'
 import {
   BASE_CURRENCY,
@@ -147,32 +148,6 @@ export function enrichTrade(fill, options) {
     venue: { ...EXECUTION_VENUE },
     clearingHouse: { ...CLEARING_HOUSE },
     status: 'ENRICHED',
-  }
-}
-
-/**
- * Commission and regulatory fees for one fill.
- *
- * Both regulatory fees are sell-side only. The TAF is per share with a per-trade cap; the
- * SEC fee is a rate on notional. Commission is per share with a per-trade floor.
- */
-export function computeFees({ side, qty, grossCents, feeSchedule = FEE_SCHEDULE }) {
-  const commissionCents = Math.max(
-    toCents(qty * feeSchedule.commissionPerShare),
-    toCents(feeSchedule.commissionMinimum),
-  )
-
-  const secFeeCents = side === 'SELL' ? applyRate(grossCents, feeSchedule.secFeeRate) : 0
-  const tafFeeCents =
-    side === 'SELL'
-      ? Math.min(toCents(qty * feeSchedule.tafPerShare), toCents(feeSchedule.tafMaximum))
-      : 0
-
-  return {
-    commissionCents,
-    secFeeCents,
-    tafFeeCents,
-    totalCents: sumCents([commissionCents, secFeeCents, tafFeeCents]),
   }
 }
 

@@ -10,6 +10,7 @@ const NAV_SECTIONS = [
     label: 'Trading',
     items: [
       { to: '/orders', label: 'Order Blotter', icon: '☰' },
+      { to: '/instruments', label: 'Instruments', icon: '◇' },
       { to: '/paper-trading', label: 'Paper Trading', icon: '▷' },
     ],
   },

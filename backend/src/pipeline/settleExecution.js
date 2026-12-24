@@ -1,166 +1,211 @@
 import { randomUUID } from 'node:crypto'
 import { diagnoseOpsBreak } from '../agents/opsAgent.js'
+import { httpError } from '../middleware/errors.js'
 import { insertOutboxEvent } from '../db/outbox.js'
 import { TOPICS } from '../events/topics.js'
+import { planTrade } from '../books/booking.js'
+import { ledgerBalances, postEntry } from '../books/journal.js'
+import { closeLot, getPosition, openLot, openLots, recordMovement, savePosition } from '../books/positions.js'
+import { findInstruments } from '../instruments/quotes.js'
+import { isDerivative, isMargined } from '../instruments/instrument.js'
 import { transitionOrder } from '../orders/stateMachine.js'
 import { ORDER_COLUMNS, fromMicros } from '../orders/orderShape.js'
+import { addBusinessDays, isoDate, marketDate, tradeDateOf } from '../posttrade/calendar.js'
 import { ACCOUNTS } from '../posttrade/ledger.js'
-import { notionalCents } from '../posttrade/money.js'
-import { settlementLines } from '../posttrade/realtimeSettlement.js'
 import { insertBreak } from '../stores/breakStore.js'
 
 /** Who reports a break the pipeline finds, so any human officer may decide it. */
 export const SETTLEMENT_ACTOR = 'settlement-engine'
 
 /**
- * Settle one fill: allocate it, exchange cash for securities, post the journal entry and move
- * the order on — in one transaction, along with the events that say so. A fill the account
- * cannot deliver on is recorded FAILED with a break for a human, and nothing is posted.
+ * Take one fill as far through settlement as it can go now, in one transaction with the events
+ * that say so.
  *
- * Safe to call any number of times: a fill already attempted is left alone unless `retry` is
- * set, and a settled one is never settled again.
+ * The first call allocates the fill and books the trade: position, tax lots, realised P&L and
+ * the journal entry. On a same-day account cash moves at once. On a T+1 account the trade is
+ * booked against a receivable or payable and waits as PENDING until its settlement date, when
+ * another call exchanges the cash. Margined contracts always settle the same day.
+ *
+ * A fill the account cannot deliver on is recorded FAILED with a break for a human.
+ *
+ * Safe to call any number of times: a settled fill is never settled again, one not yet due is
+ * left alone, and a failed one is only tried again with `retry`.
  *
  * @param {object} deps
  * @param {object} deps.pg
- * @param {number} deps.startingCashCents paper capital each account starts with
+ * @param {() => Date} [deps.now]
  * @param {string} executionId
  * @param {{ retry?: boolean }} [options]
- * @returns {Promise<{ status: 'SETTLED'|'FAILED'|'SKIPPED', breakId?: string }>}
+ * @returns {Promise<{ status: 'SETTLED'|'PENDING'|'FAILED'|'SKIPPED', breakId?: string }>}
  */
-export async function settleExecution({ pg, startingCashCents }, executionId, { retry = false } = {}) {
+export async function settleExecution({ pg, now = () => new Date() }, executionId, { retry = false } = {}) {
   return pg.transaction(async (tx) => {
     const execution = await tx.one(
-      `SELECT e.id, e.order_id, e.quantity, e.price, e.fee_cents, o.account_id, o.symbol, o.side
+      `SELECT e.id, e.order_id, e.quantity, e.price, e.fee_cents, e.regulatory_cents, e.executed_at,
+              o.account_id, o.symbol, o.side, o.lot_ids
          FROM executions e JOIN orders o ON o.id = e.order_id
         WHERE e.id = $1`,
       [executionId],
     )
     if (!execution) return { status: 'SKIPPED' }
-    const { account_id: accountId, order_id: orderId, symbol, side } = execution
 
     // Account first, then order — the order intake takes them in. Holding the account makes
     // the cash and position reads below true until commit.
-    await tx.query(`SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE`, [accountId])
-    const order = await tx.one(`SELECT ${ORDER_COLUMNS} FROM orders WHERE id = $1 FOR UPDATE`, [orderId])
-
-    const previous = await tx.one(`SELECT status FROM settlements WHERE execution_id = $1`, [executionId])
-    if (previous && !(retry && previous.status === 'FAILED')) return { status: 'SKIPPED' }
-
-    const quantity = Number(execution.quantity)
-    const price = fromMicros(execution.price)
-    const notional = notionalCents(quantity, price)
-    const feeCents = Number(execution.fee_cents)
-    const netCashCents = side === 'BUY' ? notional + feeCents : notional - feeCents
-
-    if (!previous) {
-      await tx.query(
-        `INSERT INTO allocations (execution_id, order_id, account_id, symbol, side, quantity, price_micros)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [executionId, orderId, accountId, symbol, side, quantity, execution.price],
-      )
-    }
-
-    const cash = await tx.one(
-      `SELECT COALESCE(sum(debit_cents - credit_cents), 0)::bigint AS cents
-         FROM journal_lines WHERE account_id = $1 AND ledger_code = $2`,
-      [accountId, ACCOUNTS.CASH],
-    )
-    const availableCashCents = startingCashCents + Number(cash.cents)
-    const position = await tx.one(
-      `SELECT quantity, cost_cents FROM positions WHERE account_id = $1 AND symbol = $2`,
-      [accountId, symbol],
-    )
-    const held = Number(position?.quantity ?? 0)
-    const heldCostCents = Number(position?.cost_cents ?? 0)
-    const fillFacts = { executionId, orderId, accountId, symbol, side, quantity, price }
-
-    const shortfall =
-      side === 'BUY' && availableCashCents < netCashCents
-        ? {
-            breakType: 'SETTLEMENT_FAIL_INSUFFICIENT_FUNDS',
-            requiredCashCents: netCashCents,
-            availableCashCents,
-          }
-        : side === 'SELL' && held < quantity
-          ? { breakType: 'SETTLEMENT_FAIL_INSUFFICIENT_SECURITIES', heldQuantity: held }
-          : null
-
-    if (shortfall) {
-      await saveSettlement(tx, { executionId, orderId, accountId, status: 'FAILED', netCashCents })
-      if (previous) {
-        await advanceOrder(tx, order)
-        return { status: 'FAILED' }
-      }
-      const facts = { id: randomUUID(), reportedBy: SETTLEMENT_ACTOR, ...fillFacts, ...shortfall }
-      // The runbook only, never the model: a network call has no place inside a transaction.
-      const diagnosis = await diagnoseOpsBreak(facts, { useLlm: false })
-      const record = await insertBreak(tx, { ...facts, diagnosis })
-      await publish(tx, TOPICS.SETTLEMENT_EVENTS, 'SETTLEMENT_FAILED', executionId, { break: record })
-      await publish(tx, TOPICS.OPS_BREAKS, 'RECON_BREAK_DETECTED', record.id, { break: record })
-      await advanceOrder(tx, order)
-      return { status: 'FAILED', breakId: record.id }
-    }
-
-    // Relieve a sale at the exact cost of the shares sold; closing out takes all that is left.
-    const costCents =
-      side === 'BUY' ? notional : held === quantity ? heldCostCents : Math.round((heldCostCents * quantity) / held)
-    const lines = settlementLines({ side, notionalCents: notional, feeCents, costCents })
-    const entry = await tx.one(
-      `INSERT INTO journal_entries (reference_type, reference_id, description)
-       VALUES ('TRADE', $1, $2) RETURNING id`,
-      [executionId, `${side} ${quantity} ${symbol} @ ${price}`],
-    )
-    for (const line of lines) {
-      await tx.query(
-        `INSERT INTO journal_lines (entry_id, account_id, ledger_code, debit_cents, credit_cents)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [entry.id, accountId, line.account, line.debitCents, line.creditCents],
-      )
-    }
-
-    const newQuantity = held + (side === 'BUY' ? quantity : -quantity)
-    const newCostCents = heldCostCents + (side === 'BUY' ? costCents : -costCents)
-    const avgCostMicros = newQuantity === 0 ? 0 : Math.round((newCostCents * 10_000) / newQuantity)
-    await tx.query(
-      `INSERT INTO positions (account_id, symbol, quantity, cost_cents, avg_cost_micros)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (account_id, symbol) DO UPDATE
-         SET quantity = EXCLUDED.quantity, cost_cents = EXCLUDED.cost_cents,
-             avg_cost_micros = EXCLUDED.avg_cost_micros,
-             version = positions.version + 1, updated_at = now()`,
-      [accountId, symbol, newQuantity, newCostCents, avgCostMicros],
-    )
-
-    await saveSettlement(tx, {
-      executionId, orderId, accountId, status: 'SETTLED', netCashCents, journalEntryId: entry.id,
-    })
-    await tx.query(
-      `UPDATE ops_breaks SET status = 'RESOLVED' WHERE execution_id = $1 AND status = 'APPROVED'`,
+    const account = await tx.one(`SELECT id, settlement_days FROM accounts WHERE id = $1 FOR UPDATE`, [execution.account_id])
+    const order = await tx.one(`SELECT ${ORDER_COLUMNS} FROM orders WHERE id = $1 FOR UPDATE`, [execution.order_id])
+    const previous = await tx.one(
+      `SELECT status, booked, net_cash_cents, trade_date::text AS trade_date, settle_on::text AS settle_on FROM settlements WHERE execution_id = $1`,
       [executionId],
     )
-    await publish(tx, TOPICS.SETTLEMENT_EVENTS, 'SETTLEMENT_SETTLED', executionId, {
-      settlement: {
-        ...fillFacts, notionalCents: notional, feeCents, netCashCents, journalEntryId: entry.id, journalLines: lines,
+    if (previous?.status === 'SETTLED' || (previous?.status === 'FAILED' && !retry)) return { status: 'SKIPPED' }
+    if (previous?.status === 'PENDING' && previous.settle_on > marketDate(now())) return { status: 'SKIPPED' }
+
+    const context = {
+      execution,
+      order,
+      previous,
+      fill: {
+        executionId, orderId: execution.order_id, accountId: account.id, symbol: execution.symbol, side: execution.side,
+        quantity: Number(execution.quantity), price: fromMicros(execution.price),
       },
-    })
+    }
+    const result = previous?.booked ? await exchangeCash(tx, context) : await bookTrade(tx, account, context)
     await advanceOrder(tx, order)
-    return { status: 'SETTLED' }
+    return result
   })
 }
+
+/** Trade date: put the trade in the books, and settle it too on a same-day account. */
+async function bookTrade(tx, account, context) {
+  const { execution, previous, fill } = context
+  const { executionId, orderId, accountId, symbol, side, quantity, price } = fill
+  if (!previous) {
+    await tx.query(
+      `INSERT INTO allocations (execution_id, order_id, account_id, symbol, side, quantity, price_micros)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [executionId, orderId, accountId, symbol, side, quantity, execution.price],
+    )
+  }
+
+  const instrument = (await findInstruments(tx, [symbol])).get(symbol)
+  if (!instrument) throw new Error(`${symbol} is not in the instrument master`)
+  if (instrument.status === 'EXPIRED') throw httpError(409, `${symbol} has expired, so this fill can no longer settle`, { kind: 'expired' })
+  const position = await getPosition(tx, accountId, symbol)
+  const tradeDate = tradeDateOf(execution.executed_at)
+  const sameDay = account.settlement_days === 0 || isMargined(instrument)
+  const settleOn = sameDay ? tradeDate : isoDate(addBusinessDays(tradeDate, account.settlement_days))
+
+  if (side === 'SELL' && !isDerivative(instrument) && position.quantity < quantity) {
+    return fail(tx, context, { tradeDate, settleOn, netCashCents: 0, booked: false }, {
+      breakType: 'SETTLEMENT_FAIL_INSUFFICIENT_SECURITIES', heldQuantity: position.quantity,
+    })
+  }
+
+  const regulatoryCents = Number(execution.regulatory_cents)
+  const plan = planTrade({
+    instrument, side, quantity, price, position,
+    fees: { regulatoryCents, commissionCents: Number(execution.fee_cents) - regulatoryCents },
+    lots: isMargined(instrument) ? [] : await openLots(tx, accountId, symbol, execution.lot_ids),
+  })
+  // Stated positive the usual way round for the side, as in the settlements table.
+  const netCashCents = side === 'BUY' && !isMargined(instrument) ? -plan.cashCents : plan.cashCents
+  if (sameDay && !isMargined(instrument) && plan.cashCents < 0) {
+    const shortfall = await cashShortfall(tx, accountId, -plan.cashCents)
+    if (shortfall) return fail(tx, context, { tradeDate, settleOn, netCashCents, booked: false }, shortfall)
+  }
+
+  const amounts = { ...plan.amounts }
+  if (!sameDay) {
+    const owed = plan.cashCents < 0 ? ACCOUNTS.CASH_PAYABLE : ACCOUNTS.CASH_RECEIVABLE
+    amounts[owed] = plan.cashCents
+    delete amounts[ACCOUNTS.CASH]
+  }
+  const entry = await postEntry(tx, {
+    accountId, type: 'TRADE', reference: executionId, description: `${side} ${quantity} ${symbol} @ ${price}`, amounts,
+  })
+  for (const closure of plan.closures) await closeLot(tx, closure, { executionId, reason: 'TRADE', closedOn: tradeDate })
+  if (plan.newLot) await openLot(tx, { accountId, symbol, executionId, openedOn: tradeDate, ...plan.newLot })
+  await savePosition(tx, accountId, instrument, plan.position)
+  await recordMovement(tx, {
+    accountId, symbol, quantity: side === 'BUY' ? quantity : -quantity, effectiveOn: tradeDate, kind: 'TRADE', reference: executionId,
+  })
+
+  const status = sameDay ? 'SETTLED' : 'PENDING'
+  await saveSettlement(tx, fill, { status, booked: true, tradeDate, settleOn, netCashCents, entryId: entry.id })
+  if (sameDay) await resolveBreak(tx, executionId)
+  await publish(tx, TOPICS.SETTLEMENT_EVENTS, sameDay ? 'SETTLEMENT_SETTLED' : 'TRADE_BOOKED', executionId, {
+    settlement: {
+      ...fill, tradeDate, settleOn, netCashCents, feeCents: Number(execution.fee_cents), realisedCents: plan.realisedCents,
+      journalEntryId: entry.id, journalLines: entry.lines,
+    },
+  })
+  return { status }
+}
+
+/** Settlement date: clear the receivable or payable the trade was booked against. */
+async function exchangeCash(tx, context) {
+  const { fill, previous } = context
+  const { executionId, accountId, side } = fill
+  const netCashCents = Number(previous.net_cash_cents)
+  const cashCents = side === 'BUY' ? -netCashCents : netCashCents
+  const booking = { booked: true, tradeDate: previous.trade_date, settleOn: previous.settle_on, netCashCents }
+  if (cashCents < 0) {
+    const shortfall = await cashShortfall(tx, accountId, -cashCents)
+    if (shortfall) return fail(tx, context, booking, shortfall)
+  }
+  const entry = await postEntry(tx, {
+    accountId, type: 'SETTLEMENT', reference: executionId, description: `Settle ${side} ${fill.quantity} ${fill.symbol}`,
+    amounts: {
+      [ACCOUNTS.CASH]: cashCents,
+      [cashCents < 0 ? ACCOUNTS.CASH_PAYABLE : ACCOUNTS.CASH_RECEIVABLE]: -cashCents,
+    },
+  })
+  await saveSettlement(tx, fill, { status: 'SETTLED', ...booking, entryId: entry.id })
+  await resolveBreak(tx, executionId)
+  await publish(tx, TOPICS.SETTLEMENT_EVENTS, 'SETTLEMENT_SETTLED', executionId, {
+    settlement: { ...fill, netCashCents, journalEntryId: entry.id, journalLines: entry.lines },
+  })
+  return { status: 'SETTLED' }
+}
+
+async function cashShortfall(tx, accountId, requiredCashCents) {
+  const availableCashCents = (await ledgerBalances(tx, accountId))[ACCOUNTS.CASH]
+  return availableCashCents < requiredCashCents
+    ? { breakType: 'SETTLEMENT_FAIL_INSUFFICIENT_FUNDS', requiredCashCents, availableCashCents }
+    : null
+}
+
+async function fail(tx, { fill, previous }, settlement, shortfall) {
+  await saveSettlement(tx, fill, { status: 'FAILED', ...settlement })
+  // A retry that fails again still has its first break open.
+  if (previous?.status === 'FAILED') return { status: 'FAILED' }
+  const facts = { id: randomUUID(), reportedBy: SETTLEMENT_ACTOR, ...fill, ...shortfall }
+  // The runbook only, never the model: a network call has no place inside a transaction.
+  const diagnosis = await diagnoseOpsBreak(facts, { useLlm: false })
+  const record = await insertBreak(tx, { ...facts, diagnosis })
+  await publish(tx, TOPICS.SETTLEMENT_EVENTS, 'SETTLEMENT_FAILED', fill.executionId, { break: record })
+  await publish(tx, TOPICS.OPS_BREAKS, 'RECON_BREAK_DETECTED', record.id, { break: record })
+  return { status: 'FAILED', breakId: record.id }
+}
+
+const resolveBreak = (tx, executionId) =>
+  tx.query(`UPDATE ops_breaks SET status = 'RESOLVED' WHERE execution_id = $1 AND status = 'APPROVED'`, [executionId])
 
 function publish(tx, topic, eventType, aggregateId, payload) {
   const aggregateType = topic === TOPICS.OPS_BREAKS ? 'ops_break' : 'settlement'
   return insertOutboxEvent(tx, { topic, aggregateType, aggregateId, eventType, payload })
 }
 
-function saveSettlement(tx, { executionId, orderId, accountId, status, netCashCents, journalEntryId = null }) {
+function saveSettlement(tx, { executionId, orderId, accountId }, { status, booked, tradeDate, settleOn, netCashCents, entryId = null }) {
   return tx.query(
-    `INSERT INTO settlements (execution_id, order_id, account_id, status, net_cash_cents, journal_entry_id, settled_at)
-     VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $4 = 'SETTLED' THEN now() END)
+    `INSERT INTO settlements (execution_id, order_id, account_id, status, booked, trade_date, settle_on, net_cash_cents,
+                              journal_entry_id, settled_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $4 = 'SETTLED' THEN now() END)
      ON CONFLICT (execution_id) DO UPDATE
-       SET status = EXCLUDED.status, journal_entry_id = EXCLUDED.journal_entry_id,
+       SET status = EXCLUDED.status, booked = EXCLUDED.booked, net_cash_cents = EXCLUDED.net_cash_cents,
+           journal_entry_id = COALESCE(EXCLUDED.journal_entry_id, settlements.journal_entry_id),
            settled_at = EXCLUDED.settled_at, attempts = settlements.attempts + 1`,
-    [executionId, orderId, accountId, status, netCashCents, journalEntryId],
+    [executionId, orderId, accountId, status, booked, tradeDate, settleOn, netCashCents, entryId],
   )
 }
 

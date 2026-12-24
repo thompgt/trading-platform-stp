@@ -854,6 +854,7 @@ code {
 }
 
 .inline-form input,
+.inline-form select,
 .strategy-form input,
 .strategy-form select {
   padding: 7px 10px;
@@ -930,4 +931,27 @@ button:disabled {
   font-size: 14px;
   margin: 22px 0 10px;
   color: var(--text-h);
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.ai-message {
+  margin: 8px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.card > .inline-form {
+  margin-bottom: 14px;
+}
+
+.data-table tbody th {
+  text-align: left;
+  font-weight: 600;
 }

@@ -36,6 +36,11 @@ export function notionalCents(qty, price) {
   return roundHalfUp(scale(qty * price))
 }
 
+/** Value in cents of `quantity` contracts of `multiplier` units each, signed like the quantity. */
+export function valueCents(quantity, price, multiplier = 1) {
+  return roundHalfUp(scale(quantity * price * multiplier))
+}
+
 /**
  * Multiply by 100 and collapse binary representation error before rounding.
  *
@@ -83,6 +88,11 @@ export function formatCents(cents, { currency = '' } = {}) {
   const frac = String(abs % 100).padStart(2, '0')
   const body = `${currency ? `${currency} ` : ''}${whole}.${frac}`
   return negative ? `(${body})` : body
+}
+
+/** Cents as a signed dollar amount for a message: -123456 -> "-$1234.56". */
+export function formatDollars(cents) {
+  return `${cents < 0 ? '-' : ''}$${(Math.abs(cents) / 100).toFixed(2)}`
 }
 
 function assertInteger(cents) {

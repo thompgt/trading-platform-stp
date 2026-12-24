@@ -4,6 +4,7 @@ import ErrorBoundary from './components/ErrorBoundary.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import OrderBlotter from './pages/OrderBlotter.jsx'
 import Portfolio from './pages/Portfolio.jsx'
+import Instruments from './pages/Instruments.jsx'
 import RiskCompliance from './pages/RiskCompliance.jsx'
 import Reporting from './pages/Reporting.jsx'
 import Analytics from './pages/Analytics.jsx'
@@ -24,6 +25,7 @@ export default function App() {
             <Route path="/" element={<Dashboard />} />
             <Route path="/orders" element={<OrderBlotter />} />
             <Route path="/portfolio" element={<Portfolio />} />
+            <Route path="/instruments" element={<Instruments />} />
             <Route path="/risk-compliance" element={<RiskCompliance />} />
             <Route path="/reporting" element={<Reporting />} />
             <Route path="/analytics" element={<Analytics />} />

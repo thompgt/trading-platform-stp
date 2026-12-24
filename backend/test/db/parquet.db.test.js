@@ -3,7 +3,7 @@ import { cp, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import request from 'supertest'
-import { describeDb, freshDatabase } from './harness.js'
+import { describeDb, freshDatabase, seed, testQuotes } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { exportParquet } from '../../src/archive/parquet.js'
@@ -23,8 +23,9 @@ describeDb('Parquet archive', () => {
     copies = await mkdtemp(path.join(tmpdir(), 'stp-archive-copies-'))
     const duck = openDatabase(':memory:')
     await initSchema(duck)
-    const deps = { pg: db.pg, startingCashCents: 100_000_000, lastPrice: async () => null }
-    const app = createApp(duck, { pg: db.pg, paperStartingCashCents: 100_000_000 })
+    await seed(db.pg)
+    const deps = { pg: db.pg, quotes: testQuotes(db.pg, { AAPL: 150.25 }) }
+    const app = createApp(duck, deps)
     const res = await request(app).post('/api/orders').send({
       clientOrderId: 'P-1', accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY', orderType: 'LIMIT', quantity: 777, limitPrice: 150.25,
     })

@@ -7,6 +7,9 @@ import { copilotRouter } from './routes/copilot.js'
 import { analyticsRouter } from './routes/analytics.js'
 import { settlementRouter } from './routes/settlement.js'
 import { ordersRouter } from './routes/orders.js'
+import { accountsRouter } from './routes/accounts.js'
+import { instrumentsRouter } from './routes/instruments.js'
+import { aiRouter } from './routes/ai.js'
 import { eventsRouter } from './routes/events.js'
 import { opsRouter } from './routes/ops.js'
 import { StreamHub } from './events/streamHub.js'
@@ -21,6 +24,7 @@ import { traceRequests } from './tracing.js'
 import { requestLog } from './middleware/requestLog.js'
 import { errorHandler } from './middleware/errors.js'
 import { logger as defaultLogger } from './lib/logger.js'
+import { createQuotes } from './instruments/quotes.js'
 
 /** Origins allowed to call the API when none are configured — the local Vite dev server. */
 export const DEFAULT_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173']
@@ -38,7 +42,10 @@ const DEFAULT_JSON_LIMIT = '2mb'
  * @param {() => boolean} [options.isDraining] true once graceful shutdown has begun
  * @param {object} [options.logger] structured logger for the access log
  * @param {object|null} [options.pg] Postgres handle backing the order domain
- * @param {number} [options.paperStartingCashCents] paper capital each account starts with
+ * @param {object|null} [options.quotes] prices for every instrument; built from the two stores by default
+ * @param {string} [options.benchmark] symbol portfolios are compared with
+ * @param {object|null} [options.scheduler] the daily close, so it can be started by hand
+ * @param {Function} [options.fetchData] downloads bars, for tests
  * @param {object|null} [options.eventBus] event bus the live stream relays; none disables it
  */
 export function createApp(
@@ -51,8 +58,11 @@ export function createApp(
     isDraining = () => false,
     logger = defaultLogger,
     pg = null,
-    paperStartingCashCents = 0,
+    quotes = pg ? createQuotes({ db, pg }) : null,
     eventBus = null,
+    benchmark = 'SPY',
+    scheduler = null,
+    fetchData,
   } = {},
 ) {
   const app = express()
@@ -86,7 +96,7 @@ export function createApp(
   // inside the middleware so an orchestrator and a Prometheus scrape work uncredentialed.
   app.use(apiKeyAuth(apiKey))
 
-  app.use('/api/data', dataRouter(db))
+  app.use('/api/data', dataRouter(db, { pg, fetchData, logger }))
   app.use('/api/simulation', simulationRouter(db))
   // The two Groq-backed routers are additionally capped: authentication says who may call
   // them, the limit says how often, and only the second one bounds the bill.
@@ -94,11 +104,14 @@ export function createApp(
   app.use('/api/copilot', rateLimit({ windowMs: 60_000, max: 20 }), copilotRouter({ pg }))
   app.use('/api/analytics', analyticsRouter(db))
   app.use('/api/settlement', settlementRouter({ pg }))
-  app.use('/api/orders', ordersRouter({ pg, db, startingCashCents: paperStartingCashCents }))
+  app.use('/api/orders', ordersRouter({ pg, quotes }))
+  app.use('/api/accounts', accountsRouter({ pg, db, quotes, benchmark }))
+  app.use('/api/instruments', instrumentsRouter({ pg, quotes }))
+  app.use('/api/ai', aiRouter({ pg }))
   const hub = eventBus ? new StreamHub({ eventBus, isDraining, logger }) : null
   app.locals.streamHub = hub
   app.use('/api/events', eventsRouter({ hub }))
-  app.use('/api/ops', rateLimit({ windowMs: 60_000, max: 20 }), opsRouter({ pg, startingCashCents: paperStartingCashCents }))
+  app.use('/api/ops', rateLimit({ windowMs: 60_000, max: 20 }), opsRouter({ pg, scheduler }))
 
   // Last-resort handler: never leak stack traces or internals, always return JSON. Routes
   // reach it with next(err) rather than writing their own catch-block response.

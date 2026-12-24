@@ -1,6 +1,6 @@
 import { it, expect, beforeAll, afterAll } from 'vitest'
 import request from 'supertest'
-import { describeDb, freshDatabase } from './harness.js'
+import { describeDb, freshDatabase, seed, testQuotes } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { executeCopilotTool } from '../../src/agents/copilotTools.js'
@@ -14,7 +14,8 @@ describeDb('copilot tools', () => {
     db = await freshDatabase()
     const duck = openDatabase(':memory:')
     await initSchema(duck)
-    const app = createApp(duck, { pg: db.pg, paperStartingCashCents: 50_000_000 })
+    await seed(db.pg, { cashCents: 50_000_000 })
+    const app = createApp(duck, { pg: db.pg, quotes: testQuotes(db.pg, { AAPL: 150 }) })
     const res = await request(app).post('/api/orders').send({
       clientOrderId: 'CP-1', accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY', orderType: 'LIMIT', quantity: 10, limitPrice: 150,
     })
@@ -40,7 +41,7 @@ describeDb('copilot tools', () => {
 
   it('reads account cash and positions from the ledger', async () => {
     const acct = await executeCopilotTool('get_account_positions', { accountId: 'PAPER-001' }, { pg: db.pg })
-    expect(acct).toEqual({ found: true, accountId: 'PAPER-001', ledgerCashCents: 0, positions: [] })
+    expect(acct).toEqual({ found: true, accountId: 'PAPER-001', ledgerCashCents: 50_000_000, positions: [] })
   })
 
   it('runs inside a read-only transaction, so Postgres refuses any write', async () => {

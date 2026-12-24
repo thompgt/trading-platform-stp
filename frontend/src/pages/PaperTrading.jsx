@@ -118,8 +118,8 @@ export default function PaperTrading() {
       const fetchResult = await fetchMarketData(symbol, p1, p2, '5m')
       setDataInfo(fetchResult)
       const [barsRes, simRes] = await Promise.all([
-        getBars(symbol, { start: p1, end: p2 }),
-        startSimulation({ symbol, start: p1, end: p2, strategy }),
+        getBars(symbol, { start: p1, end: p2, interval: '5m' }),
+        startSimulation({ symbol, start: p1, end: p2, interval: '5m', strategy }),
       ])
       setAllBars(barsRes.bars)
       setSessionId(simRes.sessionId)
@@ -142,8 +142,8 @@ export default function PaperTrading() {
   async function handleStart() {
     await withBusy('start', async () => {
       const [barsRes, simRes] = await Promise.all([
-        getBars(symbol, { start: period1, end: period2 }),
-        startSimulation({ symbol, start: period1, end: period2, strategy }),
+        getBars(symbol, { start: period1, end: period2, interval: barInterval }),
+        startSimulation({ symbol, start: period1, end: period2, interval: barInterval, strategy }),
       ])
       setAllBars(barsRes.bars)
       setSessionId(simRes.sessionId)

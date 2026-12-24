@@ -145,10 +145,16 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
     // Where committed outbox events are published. 'memory' keeps them inside this process,
     // which is all a single instance needs; 'kafka' publishes to the broker in KAFKA_BROKERS
     // (Redpanda in docker-compose.yml) so other instances and consumers see them too.
-    // Paper capital every account starts with, in whole dollars. Pre-trade risk adds the
-    // account's posted cash movements to this; there is no real money anywhere.
+    // Paper capital posted to the ledger of each new account, in whole dollars. Changing it
+    // later leaves existing accounts alone; there is no real money anywhere.
     paperStartingCashCents:
       readInt(env, 'PAPER_STARTING_CASH', 1_000_000, { min: 0, max: 1_000_000_000_000 }, problems) * 100,
+    // The most of a market bar's volume that fills may take between them, in percent.
+    fillParticipation: readInt(env, 'FILL_PARTICIPATION_PCT', 10, { min: 1, max: 100 }, problems) / 100,
+    // Whether this process refreshes prices and closes the books by itself after each session.
+    dailyClose: env.DAILY_CLOSE !== 'false',
+    // What portfolios are compared with.
+    benchmark: (env.BENCHMARK_SYMBOL || 'SPY').trim().toUpperCase(),
     eventBus: env.EVENT_BUS || 'memory',
     // Where traces are sent, as an OTLP/HTTP base URL. Unset, nothing is traced or sent.
     otlpEndpoint: env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim() || null,
@@ -158,6 +164,9 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
       .filter(Boolean),
   }
 
+  if (!['true', 'false', '', undefined].includes(env.DAILY_CLOSE)) {
+    problems.push(`DAILY_CLOSE must be true or false, got "${env.DAILY_CLOSE}"`)
+  }
   if (!['memory', 'kafka'].includes(config.eventBus)) {
     problems.push(`EVENT_BUS must be memory or kafka, got "${config.eventBus}"`)
   }

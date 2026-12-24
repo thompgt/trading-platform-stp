@@ -21,15 +21,6 @@ export const agents = [
   { name: 'Supervisor / Orchestrator', domain: 'Orchestration', nature: 'Rules + State Machine', status: 'healthy' },
 ]
 
-export const roadmapPhases = [
-  { phase: 0, title: 'Foundations', scope: 'Event bus, IaC baseline, core data model', status: 'complete' },
-  { phase: 1, title: 'STP core loop (simulated)', scope: 'Order Intake, Pre-Trade Risk, SOR, Execution Mgmt, Paper Trading', status: 'in-progress' },
-  { phase: 2, title: 'Post-trade', scope: 'Allocation, Settlement, Reconciliation, Portfolio Management', status: 'planned' },
-  { phase: 3, title: 'Risk & compliance depth', scope: 'Market Risk, Compliance Surveillance, Regulatory Reporting', status: 'planned' },
-  { phase: 4, title: 'Analytics & gen-AI surfaces', scope: 'Technical Analytics, Reporting & Charting, Strategy Generation', status: 'planned' },
-  { phase: 5, title: 'Hardening', scope: 'DR, chaos testing, security review, scale testing', status: 'planned' },
-]
-
 export const orders = [
   { id: 'ORD-10231', symbol: 'AAPL', side: 'BUY', qty: 500, type: 'LIMIT', status: 'FILLED', venue: 'NASDAQ', asset: 'Equity' },
   { id: 'ORD-10232', symbol: 'MSFT', side: 'SELL', qty: 250, type: 'MARKET', status: 'PARTIAL', venue: 'NYSE', asset: 'Equity' },
@@ -45,12 +36,6 @@ export const positions = [
   { symbol: 'SPY 450C', qty: 20, avgPrice: 6.10, last: 6.85, unrealized: 1500, asset: 'Option' },
   { symbol: 'ES FUT', qty: -5, avgPrice: 5321.25, last: 5308.00, unrealized: 3312.5, asset: 'Future' },
   { symbol: 'NVDA', qty: 800, avgPrice: 118.44, last: 121.02, unrealized: 2064, asset: 'Equity' },
-]
-
-export const riskAlerts = [
-  { id: 'RSK-501', severity: 'high', agent: 'Market Risk', message: 'ES FUT position exceeds intraday VaR limit by 12%', time: '09:41:03' },
-  { id: 'RSK-502', severity: 'medium', agent: 'Pre-Trade Risk', message: 'ORD-10234 held pending margin sufficiency check', time: '09:42:11' },
-  { id: 'RSK-503', severity: 'low', agent: 'Market Risk', message: 'SPY 450C Greeks approaching delta limit (0.78 / 0.85)', time: '09:44:57' },
 ]
 
 export const complianceAlerts = [
@@ -86,13 +71,4 @@ export const paperStrategies = [
   { name: 'Mean Reversion — SPY 5m', origin: 'Strategy Generation Agent (gen-AI)', pnl: 1284.55, trades: 42, status: 'running' },
   { name: 'Momentum Breakout — Tech basket', origin: 'Manual (quant desk)', pnl: -320.10, trades: 18, status: 'running' },
   { name: 'Covered Call Overlay — NVDA', origin: 'Strategy Generation Agent (gen-AI)', pnl: 512.00, trades: 6, status: 'paused' },
-]
-
-export const agentActivityLog = [
-  { time: '09:41:05', agent: 'Compliance Surveillance', action: 'Drafted triage summary for CMP-118', kind: 'ai-draft' },
-  { time: '09:42:12', agent: 'Pre-Trade Risk', action: 'Held ORD-10234 pending margin check', kind: 'gate' },
-  { time: '09:44:59', agent: 'Market Risk', action: 'Raised RSK-503 (Greeks approaching limit)', kind: 'alert' },
-  { time: '09:47:20', agent: 'Ops / Incident Response', action: 'Summarized settlement delay on ORD-10231, no action needed', kind: 'ai-draft' },
-  { time: '09:50:01', agent: 'Strategy Generation', action: 'Proposed new mean-reversion variant for paper trading', kind: 'ai-draft' },
-  { time: '09:52:44', agent: 'Reconciliation', action: 'Matched 214/216 trades against custodian feed; 2 breaks raised', kind: 'info' },
 ]

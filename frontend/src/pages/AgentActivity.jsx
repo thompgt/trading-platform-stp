@@ -1,5 +1,7 @@
 import { Card, Badge } from '../components/ui.jsx'
-import { agents, agentActivityLog } from '../data/mockData.js'
+import { getAiInteractions } from '../api/backend.js'
+import { useLoad } from '../lib/useLoad.js'
+import { agents } from '../data/mockData.js'
 
 export default function AgentActivity() {
   return (
@@ -7,8 +9,8 @@ export default function AgentActivity() {
       <div className="page-head">
         <h1>Agent Activity</h1>
         <p className="page-lede">
-          Full agent roster (workplan.md §2) and a live-ish feed of what each agent has
-          done recently.
+          The planned agent roster (workplan.md §2), and a record of every question put to the
+          AI model with its answer.
         </p>
       </div>
 
@@ -37,19 +39,37 @@ export default function AgentActivity() {
         </table>
       </Card>
 
-      <Card title="Activity Log">
-        <ul className="simple-list">
-          {agentActivityLog.map((e, i) => (
-            <li key={i}>
-              <span className="simple-list-time">{e.time}</span>
-              <span className="simple-list-text">
-                <strong>{e.agent}</strong> — {e.action}
-              </span>
-              {e.kind === 'ai-draft' && <Badge status="low">AI draft</Badge>}
-            </li>
-          ))}
-        </ul>
-      </Card>
+      <AiRecord />
     </div>
+  )
+}
+
+const OUTCOME_TONE = { SUCCESS: 'healthy', INVALID: 'warning', TIMEOUT: 'warning', ERROR: 'alert' }
+
+function AiRecord() {
+  const { data, error, loading } = useLoad(getAiInteractions)
+  return (
+    <Card title="AI record" subtitle="Kept whole and never edited, newest first">
+      {loading && <p className="empty-state">Loading the record…</p>}
+      {error && <p className="error-banner">Could not load the record: {error}</p>}
+      {data?.interactions.length === 0 && <p className="empty-state">The model has not been asked anything yet.</p>}
+      {data?.interactions.map((i) => (
+        <details key={i.id}>
+          <summary>
+            {new Date(i.at).toLocaleString()} <strong>{i.agent}</strong> <Badge status={OUTCOME_TONE[i.outcome]}>{i.outcome}</Badge>{' '}
+            <span className="simple-list-meta">
+              {i.model}, {i.inputTokens + i.outputTokens} tokens, {(i.latencyMs / 1000).toFixed(1)} s
+            </span>
+          </summary>
+          {i.error && <p className="error-banner">{i.error}</p>}
+          {i.messages.map((m, n) => (
+            <div className="ai-draft-box" key={n}>
+              <div className="ai-draft-label">{m.role}</div>
+              <p className="ai-message">{m.content}</p>
+            </div>
+          ))}
+        </details>
+      ))}
+    </Card>
   )
 }

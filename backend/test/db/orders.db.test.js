@@ -1,6 +1,6 @@
 import { it, expect, beforeAll, afterAll } from 'vitest'
 import request from 'supertest'
-import { describeDb, freshDatabase } from './harness.js'
+import { describeDb, freshDatabase, seed } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { storeBars } from '../../src/data/marketData.js'
@@ -15,9 +15,11 @@ describeDb('order intake against Postgres', () => {
     const duck = openDatabase(':memory:')
     await initSchema(duck)
     await storeBars(duck, [
-      { symbol: 'MSFT', ts: new Date('2026-01-02T00:00:00Z'), open: 400, high: 401, low: 399, close: 400, volume: 1 },
+      ...Object.entries({ AAPL: 150, MSFT: 400, IBM: 300, ORCL: 300 }).map(([symbol, close]) => (
+        { symbol, ts: new Date('2026-01-02T00:00:00Z'), open: close, high: close, low: close, close, volume: 1 })),
     ])
-    app = createApp(duck, { pg: db.pg, paperStartingCashCents: 100_000_000 })
+    await seed(db.pg, { symbols: ['AAPL', 'MSFT', 'IBM', 'ORCL', 'UNPRICED'] })
+    app = createApp(duck, { pg: db.pg })
   })
 
   afterAll(async () => {
@@ -118,9 +120,13 @@ describeDb('order intake against Postgres', () => {
 
     const unpriced = await request(app)
       .post('/api/orders')
-      .send(limitBuy({ symbol: 'ZZZZ', orderType: 'MARKET', limitPrice: undefined, quantity: 10 }))
+      .send(limitBuy({ symbol: 'UNPRICED', orderType: 'MARKET', limitPrice: undefined, quantity: 10 }))
     expect(unpriced.status).toBe(422)
-    expect(unpriced.body.risk.reasons[0]).toMatch(/No reference price for ZZZZ/)
+    expect(unpriced.body.risk.reasons[0]).toMatch(/No market price for UNPRICED/)
+
+    const typo = await request(app).post('/api/orders').send(limitBuy({ symbol: 'APPL' }))
+    expect(typo.status).toBe(422)
+    expect(typo.body.risk.reasons[0]).toMatch(/Unknown symbol APPL/)
   })
 
   it('refuses to sell shares the account does not hold', async () => {

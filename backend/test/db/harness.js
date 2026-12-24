@@ -14,6 +14,9 @@ import { randomBytes } from 'node:crypto'
 import pg from 'pg'
 import { createPostgres } from '../../src/db/postgres.js'
 import { migrate } from '../../src/db/migrate.js'
+import { fundNewAccounts } from '../../src/books/funding.js'
+import { findInstruments } from '../../src/instruments/quotes.js'
+import { registerInstrument } from '../../src/instruments/store.js'
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL
 
@@ -40,6 +43,29 @@ export async function freshDatabase() {
     drop: async () => {
       await handle.close()
       await adminQuery(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
+    },
+  }
+}
+
+/** Give every account opening capital and make some shares tradable. */
+export async function seed(pg, { cashCents = 100_000_000, symbols = ['AAPL', 'IBM', 'MSFT', 'ORCL'] } = {}) {
+  await fundNewAccounts(pg, cashCents)
+  for (const symbol of symbols) await registerInstrument(pg, { symbol, name: symbol, assetClass: 'EQUITY', currency: 'USD', exchange: 'NMS' })
+}
+
+/**
+ * Prices a test sets by hand. `prices` maps a symbol to a number, or to any fields of a quote;
+ * unless told otherwise there is no volume to limit a fill.
+ */
+export function testQuotes(pg, prices) {
+  return {
+    async get(symbols) {
+      const quotes = new Map()
+      for (const [symbol, instrument] of await findInstruments(pg, symbols)) {
+        const set = typeof prices[symbol] === 'object' ? prices[symbol] : { price: prices[symbol] ?? null }
+        quotes.set(symbol, { instrument, price: null, volume: null, barTs: null, underlyingPrice: null, ...set })
+      }
+      return quotes
     },
   }
 }

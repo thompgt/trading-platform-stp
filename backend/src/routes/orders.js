@@ -2,10 +2,11 @@ import { Router } from 'express'
 import { createHash } from 'node:crypto'
 import { validate } from '../middleware/validate.js'
 import { httpError } from '../middleware/errors.js'
-import { createOrderBody, listOrdersQuery, orderIdParam } from '../schemas/requests.js'
-import { lastClose } from '../data/marketData.js'
-import { ACCOUNTS } from '../posttrade/ledger.js'
-import { evaluatePreTrade } from '../orders/preTradeRisk.js'
+import { amendOrderBody, cancelOrderBody, createOrderBody, listOrdersQuery, orderIdParam } from '../schemas/requests.js'
+import { heldSymbols } from '../books/exposure.js'
+import { nextSessionClose } from '../posttrade/calendar.js'
+import { amendOrder, cancelOrder } from '../orders/changeOrder.js'
+import { judgeOrder } from '../orders/judge.js'
 import { recordOrderEvent, transitionOrder } from '../orders/stateMachine.js'
 import { ORDER_COLUMNS, toApiOrder, toApiOrderEvent, toMicros } from '../orders/orderShape.js'
 
@@ -23,11 +24,16 @@ const API_ACTOR = 'api'
  *
  * @param {object} deps
  * @param {object|null} deps.pg Postgres handle (db/postgres.js); without it every route 503s
- * @param {object|null} [deps.db] DuckDB handle, for the last close a market order is judged at
- * @param {number} [deps.startingCashCents] paper capital each account starts with
+ * @param {object|null} [deps.quotes] prices, from instruments/quotes.js
  */
-export function ordersRouter({ pg = null, db = null, startingCashCents = 0 } = {}) {
+export function ordersRouter({ pg = null, quotes = null } = {}) {
   const router = Router()
+
+  /**
+   * Prices for the order and everything its account holds. Read outside the transaction: market
+   * data is a different store, and an input to the decision, not state the transaction protects.
+   */
+  const loadQuotes = async (accountId, symbol) => quotes.get([symbol, ...(await heldSymbols(pg, accountId))])
 
   router.use((req, res, next) => {
     if (pg) return next()
@@ -49,16 +55,30 @@ export function ordersRouter({ pg = null, db = null, startingCashCents = 0 } = {
       const idempotencyKey = headerKey ?? `${order.accountId}:${order.clientOrderId}`
       const requestHash = createHash('sha256').update(JSON.stringify(order)).digest('hex')
 
-      // Read outside the transaction: DuckDB is a different store, and the close is an input
-      // to the decision, not state the transaction protects.
-      const referencePrice = order.limitPrice ?? (await lastClose(db, order.symbol))
-
-      const result = await pg.transaction((tx) =>
-        submitOrder(tx, { order, idempotencyKey, requestHash, referencePrice, startingCashCents }),
-      )
+      const prices = await loadQuotes(order.accountId, order.symbol)
+      const result = await pg.transaction((tx) => submitOrder(tx, { order, idempotencyKey, requestHash, quotes: prices }))
 
       if (result.replay) res.set('Idempotent-Replay', 'true')
       return res.status(result.status).json(result.body)
+    } catch (err) {
+      return next(err)
+    }
+  })
+
+  router.post('/:id/cancel', validate(cancelOrderBody), async (req, res, next) => {
+    try {
+      res.json({ order: await cancelOrder(pg, parseOrderId(req.params), { actor: API_ACTOR, reason: req.body.reason }) })
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.patch('/:id', validate(amendOrderBody), async (req, res, next) => {
+    try {
+      const { order, risk } = await amendOrder(pg, loadQuotes, parseOrderId(req.params), req.body, { actor: API_ACTOR })
+      const { decision, reasons } = risk
+      if (decision === 'ACCEPT') return res.json({ order, risk: { decision, reasons } })
+      return res.status(422).json({ error: reasons[0], kind: 'risk_rejected', order, risk: { decision, reasons } })
     } catch (err) {
       return next(err)
     }
@@ -127,7 +147,7 @@ export function ordersRouter({ pg = null, db = null, startingCashCents = 0 } = {
  * The write path, inside one transaction. Returns `{ status, body, replay? }` rather than
  * writing the response, so an idempotent replay returns exactly what the first call did.
  */
-async function submitOrder(tx, { order, idempotencyKey, requestHash, referencePrice, startingCashCents }) {
+async function submitOrder(tx, { order, idempotencyKey, requestHash, quotes }) {
   // Serialize every submission that shares a key. Without this two concurrent retries both
   // miss the lookup below, both insert, and one fails on the primary key with a 500.
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [idempotencyKey])
@@ -172,10 +192,16 @@ async function submitOrder(tx, { order, idempotencyKey, requestHash, referencePr
     }
   }
 
+  if (order.lotIds) {
+    const problem = await lotProblem(tx, order)
+    if (problem) return { status: 422, body: { error: problem, kind: 'invalid_lots' } }
+  }
+
+  const assetClass = quotes.get(order.symbol)?.instrument.assetClass
   const created = await tx.one(
     `INSERT INTO orders (id, client_order_id, account_id, symbol, side, order_type, time_in_force,
-                         quantity, limit_price, status, version, created_by)
-     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, 'NEW', 1, $9)
+                         quantity, limit_price, status, version, created_by, expires_at, lot_ids)
+     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, 'NEW', 1, $9, $10, $11)
      RETURNING ${ORDER_COLUMNS}`,
     [
       order.clientOrderId,
@@ -187,6 +213,8 @@ async function submitOrder(tx, { order, idempotencyKey, requestHash, referencePr
       order.quantity,
       toMicros(order.limitPrice),
       API_ACTOR,
+      order.timeInForce === 'DAY' ? nextSessionClose(new Date(), assetClass) : null,
+      order.lotIds ?? null,
     ],
   )
   await recordOrderEvent(tx, created, {
@@ -198,28 +226,12 @@ async function submitOrder(tx, { order, idempotencyKey, requestHash, referencePr
 
   const pending = await transitionOrder(tx, created, 'PENDING_RISK', { actor: 'pre-trade-risk' })
 
-  const exposure = await accountExposure(tx, order.accountId, order.symbol, startingCashCents)
-  const risk = evaluatePreTrade({
-    side: order.side,
-    quantity: order.quantity,
-    price: referencePrice,
-    cashCents: exposure.availableCashCents,
-    positionQty: exposure.availableQty,
-    symbol: order.symbol,
-  })
-
+  const { risk, facts } = await judgeOrder(tx, order, quotes)
   const accepted = risk.decision === 'ACCEPT'
+  if (accepted) await tx.query('UPDATE orders SET reserved_cents = $1 WHERE id = $2', [risk.reservedCents, pending.id])
   const final = await transitionOrder(tx, pending, accepted ? 'WORKING' : 'REJECTED', {
     actor: 'pre-trade-risk',
-    payload: {
-      decision: risk.decision,
-      reasons: risk.reasons,
-      alerts: risk.alerts,
-      referencePrice,
-      notionalCents: risk.notionalCents,
-      availableCashCents: exposure.availableCashCents,
-      availableQty: exposure.availableQty,
-    },
+    payload: facts,
   })
 
   const response = accepted
@@ -243,45 +255,15 @@ async function submitOrder(tx, { order, idempotencyKey, requestHash, referencePr
   return response
 }
 
-/**
- * What the account can still spend and sell.
- *
- * Cash is the paper starting capital plus the account's posted cash movements (ledger
- * account 1000), less what its working limit buys have reserved and what its filled but not yet
- * settled buys will cost. Shares are its position less working and unsettled sells. Working market orders reserve nothing: they
- * carry no price to reserve at, and the venue fills them at once.
- */
-async function accountExposure(tx, accountId, symbol, startingCashCents) {
-  const row = await tx.one(
-    `SELECT
-       COALESCE((SELECT sum(debit_cents - credit_cents) FROM journal_lines
-                  WHERE account_id = $1 AND ledger_code = $3), 0)::bigint AS ledger_cash_cents,
-       COALESCE((SELECT sum(ceil((quantity - filled_quantity) * limit_price / 10000.0))
-                   FROM orders
-                  WHERE account_id = $1 AND side = 'BUY' AND order_type = 'LIMIT'
-                    AND status IN ('WORKING', 'PARTIALLY_FILLED')), 0)::bigint AS reserved_cash_cents,
-       COALESCE((SELECT quantity FROM positions WHERE account_id = $1 AND symbol = $2), 0) AS position_qty,
-       COALESCE((SELECT sum(quantity - filled_quantity) FROM orders
-                  WHERE account_id = $1 AND symbol = $2 AND side = 'SELL'
-                    AND status IN ('WORKING', 'PARTIALLY_FILLED')), 0) AS reserved_qty,
-       COALESCE(sum(round(u.quantity * u.price / 10000.0) + u.fee_cents)
-                  FILTER (WHERE u.side = 'BUY'), 0)::bigint AS unsettled_cash_cents,
-       COALESCE(sum(u.quantity) FILTER (WHERE u.side = 'SELL' AND u.symbol = $2), 0) AS unsettled_qty
-      FROM (SELECT e.quantity, e.price, e.fee_cents, o.side, o.symbol
-              FROM executions e
-              JOIN orders o ON o.id = e.order_id
-              LEFT JOIN settlements s ON s.execution_id = e.id
-             WHERE o.account_id = $1 AND s.status IS DISTINCT FROM 'SETTLED') u`,
-    [accountId, symbol, ACCOUNTS.CASH],
+/** Why the named tax lots cannot cover the sale, or null when they can. */
+async function lotProblem(tx, { accountId, symbol, quantity, lotIds }) {
+  const lots = await tx.query(
+    `SELECT id, remaining FROM tax_lots WHERE id = ANY($1::uuid[]) AND account_id = $2 AND symbol = $3 AND remaining > 0`,
+    [lotIds, accountId, symbol],
   )
-  return {
-    availableCashCents:
-      startingCashCents +
-      Number(row.ledger_cash_cents) -
-      Number(row.reserved_cash_cents) -
-      Number(row.unsettled_cash_cents),
-    availableQty: Number(row.position_qty) - Number(row.reserved_qty) - Number(row.unsettled_qty),
-  }
+  if (lots.length < new Set(lotIds).size) return `Some of those lots are not open ${symbol} lots on this account`
+  const held = lots.reduce((sum, lot) => sum + Number(lot.remaining), 0)
+  return held < quantity ? `Those lots hold ${held} ${symbol}, fewer than the ${quantity} being sold` : null
 }
 
 function parseOrderId(params) {
