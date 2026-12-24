@@ -370,7 +370,7 @@ trading-platform-stp/
 │     ├─ provisioning/            datasource + dashboard providers (no setup wizard)
 │     └─ dashboards/stp-platform.json
 │
-├─ .github/workflows/ci.yml       tests for both packages, on pull requests
+├─ .github/workflows/ci.yml       lint and unit tests for both packages, on pull requests
 ├─ docs/screenshots/              UI and Grafana screenshots used below
 └─ workplan.md                    full design doc: agent roster, lifecycle, AWS, roadmap
 ```
@@ -853,7 +853,8 @@ cd frontend && npm run lint
 
 The SQL in the order domain can only be checked against a real database, so those suites live
 in `backend/test/db/`, run against a throwaway Postgres, and are **skipped unless
-`TEST_DATABASE_URL` is set**. CI sets it, against a Postgres service container. Locally:
+`TEST_DATABASE_URL` is set**. CI does not run them, so run them locally before merging a change
+to SQL, orders or the ledger:
 
 ```bash
 docker run -d --name stp-pg-test -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine
@@ -863,15 +864,13 @@ cd backend && TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgre
 ### CI
 
 `.github/workflows/ci.yml` runs on every pull request, in two parallel jobs on Node
-22: **backend** test, **frontend** test. The backend suites need no
+22, **backend** and **frontend**, each only lint (oxlint) and unit tests. The backend suites need no
 `GROQ_API_KEY` and no network — Groq is mocked and DuckDB runs in-memory — so a test that
 reaches for a real key or a real upstream fails the build rather than passing quietly. That is
 enforced, not just intended: both suites load a setup file
 (`backend/test/setup/noExternalNetwork.js`, `frontend/src/test/noExternalNetwork.js`) that
 refuses any TCP connection to a host other than this machine, `fetch` included. CI has no
-deploy, publish or release step, and its token is read-only (`permissions: contents: read`). The
-backend job runs a Postgres 17 service container, so the order, ledger, settlement and
-migration SQL is tested against a real database on every pull request.
+deploy, publish or release step, and its token is read-only (`permissions: contents: read`).
 
 Backend coverage: DuckDB bar storage round-trip, the replay engine (step/rewind/jump-to-date,
 including resimulating from a rewound point), the Groq agents (invalid JSON is retried and, if

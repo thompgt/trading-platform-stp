@@ -107,7 +107,7 @@ The foundation everything else stands on. Nothing here is UI work.
       `version`, `executions` unique per `(venue, venue_exec_id)`, append-only `order_events`,
       and `idempotency_keys` storing the original response body.
 - [x] Remaining schema: `allocations`, `positions`, and the journal that cash movements are read from.
-- [x] Tests and a CI Postgres service.
+- [x] Tests against a real Postgres (run locally; CI runs only lint and unit tests).
 - [x] An explicit order state machine — `NEW → PENDING_RISK → WORKING → PARTIALLY_FILLED →
       FILLED → ALLOCATED → SETTLED`, plus `REJECTED` and `CANCELLED` — where transitions are
       the only way state changes, illegal transitions throw, and each one appends an event.

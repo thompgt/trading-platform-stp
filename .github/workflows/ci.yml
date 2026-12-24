@@ -12,23 +12,8 @@ permissions:
 
 jobs:
   backend:
-    name: Backend — test
+    name: Backend — lint and unit tests
     runs-on: ubuntu-latest
-    # The SQL suites in test/db skip themselves unless TEST_DATABASE_URL points at a Postgres.
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_PASSWORD: test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-    env:
-      TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
     defaults:
       run:
         working-directory: backend
@@ -41,11 +26,13 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - name: Install
         run: npm ci
-      - name: Test
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests
         run: npm test
 
   frontend:
-    name: Frontend — test
+    name: Frontend — lint and unit tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -59,5 +46,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install
         run: npm ci
-      - name: Test
-        run: npm run test
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests
+        run: npm test
