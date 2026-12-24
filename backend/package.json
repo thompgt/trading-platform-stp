@@ -9,6 +9,7 @@
     "start": "node src/server.js",
     "test": "vitest run",
     "test:db": "vitest run test/db",
+    "archive": "node src/archive/cli.js",
     "lint": "oxlint"
   },
   "keywords": [],

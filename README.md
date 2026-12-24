@@ -543,6 +543,7 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `PORT` | backend env | `4000` | API + `/metrics` port |
 | `DUCKDB_PATH` | backend env | `./data/market.duckdb` | Bar cache file |
 | `DATABASE_URL` | `backend/.env` | — | Postgres for the order domain; optional in dev, **required in production** |
+| `ARCHIVE_DIR` | backend env | `./data/archive` | Where `npm run archive` writes Parquet files |
 | `PG_POOL_MAX` | backend env | `10` | Postgres pool size |
 | `PAPER_STARTING_CASH` | backend env | `1000000` | Paper capital each account starts with, in whole dollars |
 | `EVENT_BUS` | backend env | `memory` | Where committed outbox events are published: `memory` (this process) or `kafka` |
@@ -566,6 +567,21 @@ way: a value that is not a parseable `postgres://` URL is refused, and an *absen
 hard failure in production only — booting a production process whose order routes 503 on every
 call is not a state worth starting into, while running without the order domain is a supported
 development mode.
+
+### Parquet archive
+
+`npm run archive` (in `backend/`) exports the append-only tables from Postgres to Parquet: order
+events, executions and journal lines, one file per dataset per UTC day. It covers yesterday and
+today unless given `-- --from 2026-12-01 --to 2026-12-24`, and re-running a day replaces its
+file. Schedule it with cron or Task Scheduler if you want it daily. Money stays in integer cents,
+so totals match the ledger exactly:
+
+```sql
+-- in DuckDB, from backend/
+SELECT dt, ledger_code, sum(debit_cents - credit_cents) / 100.0 AS net
+  FROM read_parquet('data/archive/journal_lines/*/*.parquet', hive_partitioning = true)
+ GROUP BY ALL ORDER BY ALL;
+```
 
 ### Schema migrations
 
