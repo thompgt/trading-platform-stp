@@ -1,8 +1,8 @@
 # trading-platform-stp
 
 A **straight-through processing (STP) paper-trading platform**: orders flow from risk checks to
-execution, settlement and reconciliation without manual steps. Rules make every decision; AI only
-drafts for a person to approve.
+execution, settlement and reconciliation without manual steps. Rules make every risk
+and compliance decision; AI only drafts for a person to approve.
 
 It trades stocks, ETFs, options, futures, forwards and CFDs against simulated venues, keeps the
 books in a double-entry ledger, replays strategies bar by bar, and is monitored with OpenTelemetry,
@@ -61,12 +61,39 @@ README describes what is actually built and running.
 
 ## Skills demonstrated
 
+**Trading systems**
+- Order lifecycle as an explicit **state machine** (`backend/src/orders/stateMachine.js`): cancel,
+  amend, partial fills, `DAY` / `IOC` / `FOK` / `GTC` orders and market hours, with every change
+  recorded in an append-only audit trail
+- **Pre-trade risk** as a pure function (`orders/preTradeRisk.js`): buying power, short selling,
+  concentration, price limits and stale prices, plus a **kill switch** that cancels every open order
+- Concurrency control in Postgres: row locks, advisory locks and a version column, with
+  idempotency keys so a retried request cannot create a second order
+- **Derivatives** (`backend/src/instruments/`): Black-Scholes prices and Greeks for options, and
+  margin for futures, forwards, CFDs and written options
+
+**Event-driven architecture**
+- **Transactional outbox** relayed to an in-process bus or **Kafka** (`backend/src/events/`): an
+  order and its event commit together, so neither can exist without the other
+- Order events trigger execution and fills trigger settlement (`backend/src/pipeline/`). Events are
+  only wake-ups: a sweep of Postgres picks up anything a crash or a lost message left behind
+- Live order updates to the browser over **Server-Sent Events**
+
+**Post-trade and accounting**
+- **Double-entry ledger** in integer cents, delivery-versus-payment settlement at T+0 or T+1, and
+  an NYSE holiday calendar computed from rules
+- Tax lots, realized gains, time- and money-weighted returns against a benchmark, and a daily close
+  that applies splits and dividends, then reconciles positions, lots and cash
+- Breaks need a second person: whoever reports one cannot approve its fix
+
 **Backend / API**
 - Node.js 20+ ESM, **Express 5** with a router-per-domain layout and a JSON-only last-resort
   error handler that never quotes internals back to a caller
   (`backend/src/middleware/errors.js`)
 - Dependency-injected app factory (`createApp(db)`) so the whole API is testable in-process
   with **supertest**, no listening socket required
+- **OpenAPI 3.1** document generated from the same zod schemas that validate requests; a test fails
+  if a route is added without being described
 
 **Data engineering**
 - **Two stores, each doing what it is good at**: DuckDB for bars and anything that scans a
@@ -85,6 +112,7 @@ README describes what is actually built and running.
   connection, and a failed ingest leaves no partial range behind
 - Third-party market data ingestion from **Yahoo Finance** (`yahoo-finance2`), daily through
   5-minute intraday bars, with BigInt→Number normalization at the boundary
+- **Parquet** archive of order events, executions and journal lines, partitioned by day
 
 **Quantitative / analytics**
 - Indicator library written from scratch — SMA, EMA (with seeding), RSI, MACD, Bollinger
@@ -109,6 +137,8 @@ README describes what is actually built and running.
   separate from schema failures because the remedy differs
 - Guardrail design: models propose parameters, never code; patterns are detected by rules and
   only *narrated* by the model; drafts are labelled and marked pending human review
+- **AI evals** graded by plain code: right figures, no invented numbers, no claim to have traded, and
+  no obeying instructions hidden in the data ([details](#ai-evals))
 
 **Frontend**
 - **React 19 + Vite 8** SPA, `react-router-dom` routing, hand-rolled SVG charts (line series,
@@ -117,6 +147,8 @@ README describes what is actually built and running.
   stale-data retention when the backend goes away
 
 **Observability**
+- **OpenTelemetry** traces that follow one order from request to settlement, across the event bus,
+  and record each model call's tokens and outcome ([details](#tracing))
 - `prom-client` instrumentation: HTTP RED metrics labelled by **matched route pattern** (not
   raw URL — replay paths carry session UUIDs), Node process/event-loop metrics, DuckDB query
   timing, Postgres query timing and pool saturation (a slow query and an exhausted pool look
