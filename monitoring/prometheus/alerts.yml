@@ -196,7 +196,7 @@ groups:
         # Counted only once the collector has given up retrying, so any increase is spans lost.
         # The second metric is spans dropped because the queue was already full.
         expr: |
-          sum(increase({__name__=~"otelcol_exporter_(send|enqueue)_failed_spans_total"}[10m])) > 0
+          sum(increase({__name__=~"otelcol_exporter_(send|enqueue)_failed_spans"}[10m])) > 0
         for: 0m
         labels:
           severity: warning
