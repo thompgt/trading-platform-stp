@@ -18,6 +18,8 @@ Prometheus and Grafana. No real orders are ever sent.
 ![Grafana](https://img.shields.io/badge/Grafana-F46800?style=for-the-badge&logo=grafana&logoColor=white)
 ![Kafka](https://img.shields.io/badge/Kafka-231F20?style=for-the-badge&logo=apachekafka&logoColor=white)
 ![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-425CC7?style=for-the-badge&logo=opentelemetry&logoColor=white)
+![Dagster](https://img.shields.io/badge/Dagster-4F43DD?style=for-the-badge&logo=dagster&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white)
 
 [![CI](https://github.com/thompgt/trading-platform-stp/actions/workflows/ci.yml/badge.svg)](https://github.com/thompgt/trading-platform-stp/actions/workflows/ci.yml)
 
@@ -73,7 +75,7 @@ README describes what is actually built and running.
   margin for futures, forwards, CFDs and written options
 
 **Event-driven architecture**
-- **Transactional outbox** relayed to an in-process bus or **Kafka** (`backend/src/events/`): an
+- **Transactional outbox** relayed to an in-process bus or **Apache Kafka 4** (`backend/src/events/`): an
   order and its event commit together, so neither can exist without the other
 - Order events trigger execution and fills trigger settlement (`backend/src/pipeline/`). Events are
   only wake-ups: a sweep of Postgres picks up anything a crash or a lost message left behind
@@ -113,6 +115,8 @@ README describes what is actually built and running.
 - Third-party market data ingestion from **Yahoo Finance** (`yahoo-finance2`), daily through
   5-minute intraday bars, with BigInt→Number normalization at the boundary
 - **Parquet** archive of order events, executions and journal lines, partitioned by day
+- **Dagster** pipelines (Python 3.12) for refreshing daily bars, checking their quality and writing
+  the archive; schedules are implemented and off by default ([details](#pipelines-dagster))
 
 **Quantitative / analytics**
 - Indicator library written from scratch — SMA, EMA (with seeding), RSI, MACD, Bollinger
@@ -160,6 +164,7 @@ README describes what is actually built and running.
 **Testing**
 - **Vitest** on both sides; Groq is mocked so the LLM paths are testable without an API key, and
   recorded model answers are re-graded on every run ([AI evals](#ai-evals)); **Testing Library** + jsdom for components and pages
+- **pytest** for the Dagster pipelines, against a real local HTTP server standing in for the backend
 
 ---
 
@@ -218,10 +223,12 @@ flowchart TB
     TA --> Duck
     Yahoo -->|fetch once| Duck
     Routes -->|orders · breaks · runs| PG
-    PG -->|outbox| Bus["Event bus<br/><i>memory or Kafka</i>"]
+    PG -->|outbox| Bus["Event bus<br/><i>memory or Apache Kafka</i>"]
     Bus -->|wakes| Pipe["STP pipeline<br/><i>fill · allocate · settle</i>"]
     Pipe --> PG
     GenAI -.->|proposals &amp; drafts,<br/>never auto-executed| Routes
+    Dag["Dagster<br/><i>bars · quality · archive<br/>schedules off by default</i>"] -->|HTTP JSON| Routes
+    PG -->|daily export| Pq[("Parquet archive")]
     Routes --> Metrics
     Metrics --> Prom
     Prom --> Graf
@@ -607,6 +614,11 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `BENCHMARK_SYMBOL` | backend env | `SPY` | What portfolio returns are compared with |
 | `EVENT_BUS` | backend env | `memory` | Where committed outbox events are published: `memory` (this process) or `kafka` |
 | `KAFKA_BROKERS` | backend env | — | Comma-separated `host:port` list; required when `EVENT_BUS=kafka` |
+| `KAFKA_PORT` | shell (compose) | `19092` | Port on this machine of the compose Kafka broker |
+| `TEST_KAFKA_BROKERS` | shell | — | Broker for the opt-in Kafka bus test; skipped when unset |
+| `STP_API_KEY` | `pipelines/.env` | — | The backend's `API_KEY`; required by the Dagster project |
+| `STP_API_URL` | `pipelines/.env` | port 4000 on this machine | Backend the Dagster project calls |
+| `DAGSTER_PORT` | `pipelines/.env` | `3005` | Port of the Dagster UI |
 | `TEST_DATABASE_URL` | shell | — | Postgres the `npm run test:db` suites may create throwaway databases on |
 | `VITE_API_BASE_URL` | `frontend/.env` | `http://localhost:4000/api` | API base the SPA calls |
 | `VITE_API_KEY` | `frontend/.env` | — | Must match the backend's `API_KEY` |
@@ -632,8 +644,9 @@ development mode.
 `npm run archive` (in `backend/`) exports the append-only tables from Postgres to Parquet: order
 events, executions and journal lines, one file per dataset per UTC day. It covers yesterday and
 today unless given `-- --from 2026-12-01 --to 2026-12-24`, and re-running a day replaces its
-file. Schedule it with cron or Task Scheduler if you want it daily. Money stays in integer cents,
-so totals match the ledger exactly:
+file. `POST /api/ops/archive` with `{"from": "2026-12-01", "to": "2026-12-24"}` does the same through
+the API, up to 31 days at a time, which is how the [Dagster project](#pipelines-dagster) runs it.
+Money stays in integer cents, so totals match the ledger exactly:
 
 ```sql
 -- in DuckDB, from backend/
@@ -839,7 +852,7 @@ compose network, and Docker Desktop still lets a container reach a host port bou
 (which is how Prometheus scrapes it). On Linux, a container cannot reach a `127.0.0.1`-bound
 host port through `host-gateway`: run the backend with `npm run dev` to monitor it there.
 
-Three services: `postgres`, `backend`, `frontend`. The backend `depends_on` Postgres with
+Four services: `postgres`, `kafka`, `backend`, `frontend`. The backend `depends_on` Postgres and Kafka with
 `condition: service_healthy` rather than `service_started`, because it migrates on boot and so
 needs a database that *accepts connections*, not merely a container that exists — and the
 healthcheck is `pg_isready -U … -d …` rather than bare `pg_isready`, which returns true while
@@ -847,6 +860,13 @@ the server is still doing its initdb restart, exactly when a dependent container
 and fail. Postgres keeps its data on the `postgres-data` named volume and publishes
 `POSTGRES_PORT` (5432) for `psql`; nothing in the stack needs that port, since the backend
 reaches it over the compose network by service name.
+
+`kafka` is Apache Kafka 4.3 as a single KRaft node, so there is no ZooKeeper. It keeps its log on the
+`kafka-data` volume and publishes `KAFKA_PORT` (19092) for tools, or for a backend run with
+`npm run dev`. Topic auto-creation is off: the backend creates its topics at boot, so a misspelled
+name fails instead of becoming a new topic. One broker means one copy of each event. If you ran the
+earlier Redpanda version, add `--remove-orphans` once to remove its container; its old events are not
+carried over.
 
 Both images are multi-stage. The backend build stage still installs python3/make/g++, which
 only the previous DuckDB driver needed. The runtime stage ships none of them; it runs as the unprivileged `node` user, keeps the DuckDB file on a named
@@ -884,6 +904,20 @@ and should not be carried into a real deployment (see `workplan.md` §9). Both p
 `127.0.0.1`, and Grafana's outbound calls (usage reporting, update checks, news feed) are turned
 off, so the monitoring stack makes no requests to the internet once its images are pulled.
 
+### Pipelines (Dagster)
+
+`pipelines/` is a separate Dagster project that calls the backend's API to refresh daily bars, check
+their quality and archive each day to Parquet. Copy `pipelines/.env.example` to `pipelines/.env`, set
+`STP_API_KEY` to the backend's `API_KEY`, then:
+
+```bash
+cd pipelines
+docker compose up -d --build     # UI: http://localhost:3005
+```
+
+Both schedules (weekdays, 20:30 New York) are **off** until you switch them on under **Automation**.
+The daily close stays in the backend. More in [pipelines/README.md](pipelines/README.md).
+
 ### Tests
 
 ```bash
@@ -892,6 +926,7 @@ cd frontend && npm run test      # run once
 cd frontend && npm run test:watch
 cd backend  && npm run lint      # oxlint
 cd frontend && npm run lint
+cd pipelines && uv run ruff check && uv run pytest
 ```
 
 The SQL in the order domain can only be checked against a real database, so those suites live
@@ -904,10 +939,18 @@ docker run -d --name stp-pg-test -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=te
 cd backend && TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres npm run test:db
 ```
 
+The Kafka bus has a test against a real broker, skipped unless `TEST_KAFKA_BROKERS` is set. It uses
+its own topics and deletes them afterwards:
+
+```bash
+cd backend && TEST_KAFKA_BROKERS=localhost:19092 npx vitest run test/events/kafkaEventBus.broker.test.js
+```
+
 ### CI
 
-`.github/workflows/ci.yml` runs on every pull request, in two parallel jobs on Node
-22, **backend** and **frontend**, each only lint (oxlint) and unit tests. The backend suites need no
+`.github/workflows/ci.yml` runs on every pull request, in three parallel jobs.
+**Backend** and **frontend** run lint (oxlint) and unit tests on Node 22; **pipelines** runs ruff and
+pytest on Python 3.12. The backend suites need no
 `GROQ_API_KEY` and no network — Groq is mocked and DuckDB runs in-memory — so a test that
 reaches for a real key or a real upstream fails the build rather than passing quietly. That is
 enforced, not just intended: both suites load a setup file
