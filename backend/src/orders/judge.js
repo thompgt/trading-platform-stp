@@ -1,5 +1,5 @@
 import { accountExposure } from '../books/exposure.js'
-import { marketDate } from '../posttrade/calendar.js'
+import { isoDate, isStalePrice, marketDate } from '../posttrade/calendar.js'
 import { evaluatePreTrade } from './preTradeRisk.js'
 
 /**
@@ -23,6 +23,7 @@ export async function judgeOrder(tx, order, quotes, options) {
     limitPrice: order.limitPrice ?? null,
     instrument: quote?.instrument ?? null,
     marketPrice: quote?.price ?? null,
+    stalePriceDate: quote?.asOf && isStalePrice(quote.asOf) ? isoDate(quote.asOf) : null,
     underlyingPrice: quote?.underlyingPrice ?? null,
     availableCents: exposure.availableCents,
     equityCents: exposure.equityCents,

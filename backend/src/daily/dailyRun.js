@@ -8,10 +8,8 @@ import { checkBars } from '../data/quality.js'
 import { logger as defaultLogger } from '../lib/logger.js'
 import { httpError } from '../middleware/errors.js'
 import { settleExecution } from '../pipeline/settleExecution.js'
-import { isoDate, lastClosedSession } from '../posttrade/calendar.js'
+import { CLOSE_DELAY_MS, isoDate, lastClosedSession } from '../posttrade/calendar.js'
 
-/** Wait after the 17:00 New York futures close, for the provider to publish the day's bar. */
-export const CLOSE_DELAY_MS = 90 * 60_000
 const MAX_ATTEMPTS = 5
 const RETRY_AFTER = '15 minutes'
 /** A run still going after this long belongs to a process that died. */

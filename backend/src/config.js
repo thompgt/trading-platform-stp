@@ -151,6 +151,8 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
       readInt(env, 'PAPER_STARTING_CASH', 1_000_000, { min: 0, max: 1_000_000_000_000 }, problems) * 100,
     // The most of a market bar's volume that fills may take between them, in percent.
     fillParticipation: readInt(env, 'FILL_PARTICIPATION_PCT', 10, { min: 1, max: 100 }, problems) / 100,
+    // Whether orders fill only while their market is open.
+    marketHours: env.MARKET_HOURS !== 'false',
     // Whether this process refreshes prices and closes the books by itself after each session.
     dailyClose: env.DAILY_CLOSE !== 'false',
     // What portfolios are compared with.
@@ -164,8 +166,8 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
       .filter(Boolean),
   }
 
-  if (!['true', 'false', '', undefined].includes(env.DAILY_CLOSE)) {
-    problems.push(`DAILY_CLOSE must be true or false, got "${env.DAILY_CLOSE}"`)
+  for (const name of ['DAILY_CLOSE', 'MARKET_HOURS']) {
+    if (!['true', 'false', '', undefined].includes(env[name])) problems.push(`${name} must be true or false, got "${env[name]}"`)
   }
   if (!['memory', 'kafka'].includes(config.eventBus)) {
     problems.push(`EVENT_BUS must be memory or kafka, got "${config.eventBus}"`)

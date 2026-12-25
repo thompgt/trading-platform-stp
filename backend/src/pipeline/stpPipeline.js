@@ -12,16 +12,16 @@ const SWEEP_LIMIT = 1000
  *
  * Postgres is the work queue; events are only wake-ups. An event makes the next step start at
  * once, and a periodic sweep picks up whatever has no event coming: work left by a crash, a
- * message the broker or a handler dropped, orders waiting for the price to move or for more
+ * message the broker or a handler dropped, orders waiting for the market to open, the price to move or more
  * volume, DAY orders whose session has closed, and trades reaching their settlement date.
  * Both steps lock and re-check their row, so an event and a sweep — or two instances — landing
  * on the same work do it once.
  */
 export class StpPipeline {
-  constructor({ pg, eventBus, quotes, participation, now, sweepMs = 5_000, logger = defaultLogger }) {
+  constructor({ pg, eventBus, quotes, participation, now, isOpen, sweepMs = 5_000, logger = defaultLogger }) {
     this.pg = pg
     this.eventBus = eventBus
-    this.deps = { pg, quotes, participation, now }
+    this.deps = { pg, quotes, participation, now, isOpen }
     this.sweepMs = sweepMs
     this.logger = logger
     this.running = false

@@ -6,6 +6,9 @@ import {
   businessDaysBetween,
   isoDate,
   holidaySet,
+  isMarketOpen,
+  isStalePrice,
+  nextSessionOpen,
 } from '../src/posttrade/calendar.js'
 
 describe('settlement calendar', () => {
@@ -69,5 +72,56 @@ describe('settlement calendar', () => {
 
   it('rejects an unparseable date', () => {
     expect(() => isoDate('not-a-date')).toThrow(/Invalid date/)
+  })
+})
+
+describe('market hours', () => {
+  const open = (instant, assetClass) => isMarketOpen(new Date(instant), assetClass)
+
+  it('opens shares and options from 09:30 to 16:00 New York time, summer and winter', () => {
+    for (const assetClass of ['EQUITY', 'ETF', 'OPTION', 'CFD', undefined]) {
+      expect(open('2026-01-05T14:29:59Z', assetClass)).toBe(false)
+      expect(open('2026-01-05T14:30:00Z', assetClass)).toBe(true)
+      expect(open('2026-01-05T20:59:59Z', assetClass)).toBe(true)
+      expect(open('2026-01-05T21:00:00Z', assetClass)).toBe(false)
+      expect(open('2026-07-06T13:30:00Z', assetClass)).toBe(true)
+      expect(open('2026-07-06T20:00:00Z', assetClass)).toBe(false)
+    }
+  })
+
+  it('stays shut at weekends and on holidays, and closes at 13:00 on short days', () => {
+    expect(open('2026-01-03T16:00:00Z')).toBe(false) // Saturday
+    expect(open('2026-12-25T16:00:00Z')).toBe(false)
+    expect(open('2026-12-24T17:59:00Z')).toBe(true)
+    expect(open('2026-12-24T18:00:00Z')).toBe(false)
+  })
+
+  it('trades futures overnight, with an hour\'s break and the weekend off', () => {
+    expect(open('2026-01-05T08:00:00Z', 'FUTURE')).toBe(true) // Monday 03:00
+    expect(open('2026-01-05T22:30:00Z', 'FUTURE')).toBe(false) // 17:30
+    expect(open('2026-01-05T23:00:00Z', 'FUTURE')).toBe(true) // 18:00
+    expect(open('2026-01-09T23:30:00Z', 'FUTURE')).toBe(false) // Friday evening
+    expect(open('2026-01-11T23:00:00Z', 'FUTURE')).toBe(true) // Sunday 18:00
+  })
+
+  it('trades currencies through the week and crypto always', () => {
+    for (const assetClass of ['FX', 'FORWARD']) {
+      expect(open('2026-01-07T04:00:00Z', assetClass)).toBe(true)
+      expect(open('2026-01-09T22:00:00Z', assetClass)).toBe(false) // Friday 17:00
+      expect(open('2026-01-10T16:00:00Z', assetClass)).toBe(false)
+      expect(open('2026-01-11T22:00:00Z', assetClass)).toBe(true) // Sunday 17:00
+    }
+    expect(open('2026-01-10T16:00:00Z', 'CRYPTO')).toBe(true)
+  })
+
+  it('knows the next open across a weekend', () => {
+    expect(nextSessionOpen(new Date('2026-01-10T16:00:00Z')).toISOString()).toBe('2026-01-12T14:30:00.000Z')
+  })
+
+  it('forgives a price one session behind, and no more', () => {
+    const tuesday = new Date('2026-01-13T15:00:00Z') // the last finished session is Monday the 12th
+    expect(isStalePrice(new Date('2026-01-12T00:00:00Z'), tuesday)).toBe(false)
+    expect(isStalePrice(new Date('2026-01-09T00:00:00Z'), tuesday)).toBe(false)
+    expect(isStalePrice(new Date('2026-01-08T00:00:00Z'), tuesday)).toBe(true)
   })
 })

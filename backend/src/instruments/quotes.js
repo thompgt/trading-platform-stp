@@ -16,26 +16,28 @@ export async function findInstruments(db, symbols) {
  * Prices every kind of instrument in one place: from its own bars when it has them, otherwise
  * from its underlying's.
  *
- * A quote is `{ instrument, price, volume, barTs, underlyingPrice, volatility?, greeks? }`.
+ * A quote is `{ instrument, price, asOf, volume, barTs, underlyingPrice, volatility?, greeks? }`.
  * `price` is null when there is nothing to price from, and `volume` when none is published.
+ * `asOf` is the time of the bar the price comes from, the underlying's for a derived price;
+ * `barTs` is the instrument's own bar, whose volume limits its fills.
  *
  * @param {{ db: object|null, pg: object, now?: () => Date }} deps DuckDB for bars, Postgres for terms
  */
 export function createQuotes({ db, pg, now = () => new Date() }) {
   async function price(instrument, instruments) {
     const { assetClass, priceSymbol, underlying } = instrument
-    const base = { instrument, price: null, volume: null, barTs: null, underlyingPrice: null }
+    const base = { instrument, price: null, asOf: null, volume: null, barTs: null, underlyingPrice: null }
 
     if (!['OPTION', 'FORWARD', 'CFD'].includes(assetClass)) {
       const bar = await lastBar(db, priceSymbol)
       if (!bar) return base
-      return { ...base, price: bar.close, barTs: bar.ts, volume: NO_VOLUME.includes(assetClass) ? null : bar.volume }
+      return { ...base, price: bar.close, asOf: bar.ts, barTs: bar.ts, volume: NO_VOLUME.includes(assetClass) ? null : bar.volume }
     }
 
     const parent = await price(instruments.get(underlying), instruments)
     const spot = parent.price
     if (spot == null) return base
-    const quote = { ...base, underlyingPrice: spot }
+    const quote = { ...base, asOf: parent.asOf, underlyingPrice: spot }
     if (assetClass === 'CFD') return { ...quote, price: spot }
 
     const years = yearsUntil(sessionClose(instrument.expiresOn, assetClass), now())

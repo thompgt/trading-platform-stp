@@ -1,7 +1,7 @@
 import { it, expect, beforeEach, afterEach } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import request from 'supertest'
-import { describeDb, freshDatabase, seed, testQuotes } from './harness.js'
+import { alwaysOpen, describeDb, freshDatabase, seed, testQuotes } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { InMemoryEventBus } from '../../src/events/eventBus.js'
@@ -27,7 +27,7 @@ describeDb('straight-through pipeline', () => {
     await initSchema(duck)
     prices = { AAPL: 150, IBM: 200 }
     await seed(db.pg, { cashCents: CASH })
-    deps = { pg: db.pg, quotes: testQuotes(db.pg, prices) }
+    deps = { pg: db.pg, quotes: testQuotes(db.pg, prices), isOpen: alwaysOpen }
     app = createApp(duck, deps)
   })
   afterEach(() => db?.drop())

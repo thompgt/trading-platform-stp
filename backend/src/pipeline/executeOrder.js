@@ -5,7 +5,7 @@ import { TOPICS } from '../events/topics.js'
 import { seededRandom } from '../lib/seededRandom.js'
 import { transitionOrder } from '../orders/stateMachine.js'
 import { ORDER_COLUMNS, toApiOrder, toMicros } from '../orders/orderShape.js'
-import { marketDate } from '../posttrade/calendar.js'
+import { isMarketOpen, isStalePrice, marketDate } from '../posttrade/calendar.js'
 import { fillFees } from '../posttrade/fees.js'
 import { valueCents } from '../posttrade/money.js'
 
@@ -26,6 +26,7 @@ export function isMarketable({ side, limitPrice }, marketPrice) {
  * or expire it if its time is up. Every fill, the order's new state and the events describing
  * them commit together.
  *
+ * Nothing fills while the instrument's market is closed or on a price that is out of date.
  * What cannot fill now rests until a new bar brings more volume; an IOC order's remainder is
  * cancelled instead, and a FOK order fills completely or not at all.
  *
@@ -37,11 +38,12 @@ export function isMarketable({ side, limitPrice }, marketPrice) {
  * @param {{ get: (symbols: string[]) => Promise<Map<string, object>> }} deps.quotes
  * @param {number} [deps.participation] share of a bar's volume that may be filled
  * @param {() => Date} [deps.now]
+ * @param {(now: Date, assetClass: string) => boolean} [deps.isOpen] whether the market is open
  * @param {string} orderId
  * @returns {Promise<{ outcome: 'filled'|'partial'|'resting'|'cancelled'|'expired'|'skipped', executionIds: string[] }>}
  */
 export async function executeOrder(
-  { pg, quotes, participation = DEFAULT_PARTICIPATION, now = () => new Date() },
+  { pg, quotes, participation = DEFAULT_PARTICIPATION, now = () => new Date(), isOpen = isMarketOpen },
   orderId,
 ) {
   const none = (outcome) => ({ outcome, executionIds: [] })
@@ -65,15 +67,16 @@ export async function executeOrder(
       return none(await end(row, 'EXPIRED', 'expired', contractOver ? 'The contract has expired' : 'DAY order not filled by the close'))
     }
     const immediate = ['IOC', 'FOK'].includes(order.timeInForce)
+    const wait = async (reason) => none(immediate ? await end(row, 'CANCELLED', 'cancelled', reason) : 'resting')
     if (quote?.price == null) return none('resting')
-    if (!isMarketable(order, quote.price)) {
-      return none(immediate ? await end(row, 'CANCELLED', 'cancelled', `${order.timeInForce} order not marketable`) : 'resting')
-    }
+    if (!isOpen(now(), quote.instrument.assetClass)) return wait(`The market is closed, so an ${order.timeInForce} order cannot trade`)
+    if (quote.asOf && isStalePrice(quote.asOf, now())) return wait('The latest price is too old to trade on')
+    if (!isMarketable(order, quote.price)) return wait(`${order.timeInForce} order not marketable`)
 
     const wanted = order.quantity - order.filledQuantity
     const available = await liquidity(tx, symbol, quote, participation)
     if (available === 0 || (order.timeInForce === 'FOK' && available < wanted)) {
-      return none(immediate ? await end(row, 'CANCELLED', 'cancelled', `Only ${available} available in the market`) : 'resting')
+      return wait(`Only ${available} available in the market`)
     }
 
     const quantity = Math.min(wanted, available)
