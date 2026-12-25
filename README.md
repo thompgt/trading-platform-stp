@@ -242,6 +242,7 @@ pool. The core tables:
 | `tax_lots`, `lot_closures` | each purchase, and each sale against it | sales take the oldest lot first unless the order names lots; the gains report is built from these |
 | `portfolio_snapshots`, `reconciliations`, `daily_runs` | one row per account per day; one row per daily close | written by the daily close |
 | `ai_interactions` | every question put to the model, with its answer | append-only |
+| `trading_halts` | each use of the kill switch: why, when, and when trading resumed | at most one is in force |
 | `schema_migrations` | applied version, name, checksum | written by the migration runner |
 
 Types are chosen so money and quantity cannot drift: prices are `BIGINT` in ten-thousandths of
@@ -261,7 +262,7 @@ with a reason the caller can read, not as a constraint violation.
 |---|---|---|
 | `Bar` | `{ symbol, ts, open, high, low, close, volume }` | `data/marketData.js` |
 | `Strategy` | `{ kind: 'sma_crossover' \| 'rsi_threshold', params }` — params are `{ fastPeriod, slowPeriod }` or `{ period, oversold, overbought }` | `simulation/strategyRunner.js` |
-| `Trade` | `{ ts, side: 'BUY' \| 'SELL', qty, price }` | `simulation/strategyRunner.js` |
+| `Trade` | `{ ts, side: 'BUY' \| 'SELL', qty, price, fee }` | `simulation/strategyRunner.js` |
 | `EquityPoint` | `{ ts, equity }` | `simulation/strategyRunner.js` |
 | `SessionState` | `{ cursor, length, isAtEnd, currentBar, trades, equityCurve, cash, position }` | `simulation/engine.js` |
 | `RiskAlert` | `{ id, severity: high\|medium\|low, agent, message, time }` | `agents/riskEngine.js` |
@@ -313,6 +314,7 @@ trading-platform-stp/
 │     │  ├─ strategy.js           POST /generate            (Groq)
 │     │  ├─ copilot.js            POST /ask                 (Groq)
 │     │  ├─ orders.js             submit · list · cancel · amend
+│     │  ├─ trading.js            kill switch · market status
 │     │  ├─ accounts.js           value, P&L, performance, transfers, lots, gains, reconciliations
 │     │  ├─ instruments.js        list · quote with Greeks · add a derivative contract
 │     │  ├─ ai.js                 the record of AI questions and answers
@@ -335,7 +337,7 @@ trading-platform-stp/
 │     │                           ledger.js (double-entry) · calendar.js (T+1 NYSE) · matching.js
 │     │                           enrichment.js · settlement.js (DVP) · positions.js
 │     │                           reconciliation.js · report.js · pdf.js · staticData.js
-│     ├─ orders/                  pre-trade risk · order changes
+│     ├─ orders/                  pre-trade risk · order changes · kill switch
 │     ├─ instruments/             instrument master · option and futures pricing · margin
 │     ├─ books/                   lots, booking, funding, corporate actions, returns, gains, reconcile
 │     ├─ daily/dailyRun.js        the daily close and its scheduler
@@ -402,8 +404,10 @@ action — which is why the replay is exactly reproducible, and also why
 timed path.
 
 **4. Execute.** `strategyRunner.js` walks the visible bars. Each bar produces a `BUY`, `SELL`
-or no signal from the structured strategy definition (SMA crossover or RSI threshold). A BUY
-with a flat book buys `floor(cash / close)` shares; a SELL with a position closes it fully.
+or no signal from the structured strategy definition (SMA crossover or RSI threshold). The signal
+trades at the next bar's open, so no trade uses a price it could not have had, and pays the live fee
+model's commission and fees plus half the bid-ask spread. A BUY with a flat book buys as many whole
+shares as the cash covers with fees; a SELL with a position closes it fully.
 Every fill appends a `Trade`; every bar appends an `EquityPoint` at `cash + position × close`.
 This is the simulated-fill layer standing in for venue connectivity.
 
@@ -560,6 +564,7 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `PG_POOL_MAX` | backend env | `10` | Postgres pool size |
 | `PAPER_STARTING_CASH` | backend env | `1000000` | Opening deposit posted once to a new account, in whole dollars. Changing it later does not affect existing accounts: use a deposit |
 | `FILL_PARTICIPATION_PCT` | backend env | `10` | Most of a bar's volume that orders may fill |
+| `MARKET_HOURS` | backend env | `true` | Fill orders only while their market is open. `false` fills at any hour |
 | `DAILY_CLOSE` | backend env | `true` | Run the daily close after the market closes. It downloads prices from Yahoo |
 | `BENCHMARK_SYMBOL` | backend env | `SPY` | What portfolio returns are compared with |
 | `EVENT_BUS` | backend env | `memory` | Where committed outbox events are published: `memory` (this process) or `kafka` |
@@ -975,7 +980,7 @@ Reporting charts and the Agent Activity roster are still sample data.
 - **Orders run straight through to settlement.** `POST /api/orders` validates an
   order, runs it through pre-trade risk (buying power net of working buys and margin, no short
   selling of shares, concentration across all holdings, a limit price no more than 10% through the
-  market, or 50% for options; an order that only reduces a position is not stopped by concentration) and records
+  market, or 50% for options, and a price at most one session behind; an order that only reduces a position is not stopped by concentration) and records
   `NEW → PENDING_RISK → WORKING` or `REJECTED` in `order_events` and the outbox, in one
   transaction. Retries are idempotent (`Idempotency-Key`, or the account's `clientOrderId`).
   `GET /api/orders`, `/api/orders/:id` and `/api/orders/:id/events` read it back, and
@@ -989,6 +994,10 @@ Reporting charts and the Agent Activity roster are still sample data.
   for their price. The price is the last bar's close, and a large order fills in
   parts, each limited to `FILL_PARTICIPATION_PCT` of the bar's volume. `IOC` cancels what does not
   fill at once, `FOK` fills whole or not at all, and `DAY` orders expire at the exchange close.
+  Orders wait while their market is closed: shares and options trade 09:30 to 16:00 New York time,
+  futures and currencies nearly around the clock on weekdays, crypto always (`MARKET_HOURS=false` turns this off).
+  `POST /api/trading/halt`, or **Stop all trading** on the Order Blotter, is the kill switch: it cancels
+  every open order and refuses new ones until `POST /api/trading/resume`.
   `POST /api/orders/:id/cancel` cancels what is unfilled; `PATCH /api/orders/:id` changes quantity
   or limit price after the same risk checks. A fill the
   account cannot deliver on raises a break; approve it, fix the cause, then

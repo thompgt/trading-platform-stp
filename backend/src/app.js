@@ -7,6 +7,7 @@ import { copilotRouter } from './routes/copilot.js'
 import { analyticsRouter } from './routes/analytics.js'
 import { settlementRouter } from './routes/settlement.js'
 import { ordersRouter } from './routes/orders.js'
+import { tradingRouter } from './routes/trading.js'
 import { accountsRouter } from './routes/accounts.js'
 import { instrumentsRouter } from './routes/instruments.js'
 import { aiRouter } from './routes/ai.js'
@@ -105,6 +106,7 @@ export function createApp(
   app.use('/api/analytics', analyticsRouter(db))
   app.use('/api/settlement', settlementRouter({ pg }))
   app.use('/api/orders', ordersRouter({ pg, quotes }))
+  app.use('/api/trading', tradingRouter({ pg }))
   app.use('/api/accounts', accountsRouter({ pg, db, quotes, benchmark }))
   app.use('/api/instruments', instrumentsRouter({ pg, quotes }))
   app.use('/api/ai', aiRouter({ pg }))

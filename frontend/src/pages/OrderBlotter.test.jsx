@@ -9,6 +9,8 @@ vi.mock('../api/client.js', async (importOriginal) => {
   const actual = await importOriginal()
   return { ...actual, get: vi.fn(), post: vi.fn(), patch: vi.fn() }
 })
+// Has its own tests, and would take the answers queued here for the order list.
+vi.mock('../components/TradingStatus.jsx', () => ({ default: () => null }))
 vi.mock('../api/eventStream.js', () => ({ openEventStream: vi.fn(() => () => {}) }))
 
 const order = (overrides = {}) => ({

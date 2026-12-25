@@ -5,7 +5,27 @@
  * Groq strategy agent proposes values for one of these shapes, they're validated, and
  * only then run here. This keeps "gen-AI proposes, code executes" (workplan.md §5/§7):
  * nothing the model outputs is ever eval()'d.
+ *
+ * A signal read from one bar's close trades at the next bar's open, the first price anyone
+ * could have had after seeing it. Trades pay the platform's commission and fees, and half the
+ * bid-ask spread.
  */
+import { DEFAULT_TCA_PARAMS } from '../execution/tca.js'
+import { computeFees } from '../posttrade/fees.js'
+import { toCents } from '../posttrade/money.js'
+
+const HALF_SPREAD = DEFAULT_TCA_PARAMS.defaultSpreadBps / 2 / 10_000
+
+/** Fees in dollars. */
+const feeFor = (side, qty, price) => computeFees({ side, qty, grossCents: toCents(qty * price) }).totalCents / 100
+
+/** The most whole shares `cash` pays for, with their commission. */
+function affordable(cash, price) {
+  const most = Math.floor(cash / price)
+  if (most <= 0) return 0
+  // Buying fewer costs no more in commission, so this always fits.
+  return Math.max(0, Math.floor((cash - feeFor('BUY', most, price)) / price))
+}
 
 function sma(values, period, index) {
   if (index + 1 < period) return null
@@ -30,19 +50,26 @@ export function runStrategy(strategy, bars, { startingCash = 100000 } = {}) {
   const trades = []
   const equityCurve = []
 
-  for (let i = 0; i < bars.length; i++) {
-    const signal = strategy.kind === 'sma_crossover' ? smaCrossoverSignal(strategy, closes, i) : rsiThresholdSignal(strategy, closes, i)
+  const signalAt = strategy.kind === 'sma_crossover' ? smaCrossoverSignal : rsiThresholdSignal
 
-    if (signal === 'BUY' && position === 0 && cash > 0) {
-      const qty = Math.floor(cash / bars[i].close)
+  for (let i = 0; i < bars.length; i++) {
+    const signal = i > 0 ? signalAt(strategy, closes, i - 1) : null
+    const open = bars[i].open ?? bars[i].close
+
+    if (signal === 'BUY' && position === 0) {
+      const price = open * (1 + HALF_SPREAD)
+      const qty = affordable(cash, price)
       if (qty > 0) {
+        const fee = feeFor('BUY', qty, price)
         position = qty
-        cash -= qty * bars[i].close
-        trades.push({ ts: bars[i].ts, side: 'BUY', qty, price: bars[i].close })
+        cash -= qty * price + fee
+        trades.push({ ts: bars[i].ts, side: 'BUY', qty, price, fee })
       }
     } else if (signal === 'SELL' && position > 0) {
-      cash += position * bars[i].close
-      trades.push({ ts: bars[i].ts, side: 'SELL', qty: position, price: bars[i].close })
+      const price = open * (1 - HALF_SPREAD)
+      const fee = feeFor('SELL', position, price)
+      cash += position * price - fee
+      trades.push({ ts: bars[i].ts, side: 'SELL', qty: position, price, fee })
       position = 0
     }
 

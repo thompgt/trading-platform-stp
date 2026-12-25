@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { selectOptimalVenue } from './sor.js'
+import { routeChildOrder } from './sor.js'
 import { TOPICS, createEventEnvelope } from '../events/topics.js'
 import { seededRandom } from '../lib/seededRandom.js'
 
@@ -9,8 +9,8 @@ const PRICE_BAND = 0.001
 /**
  * Fill child orders against simulated venues. Paper trading only: nothing leaves the process.
  *
- * Deterministic per order: prices come from a generator seeded with the order id, so the same
- * order and schedule fill at the same prices on every run. A limit order never fills through
+ * Deterministic per order: prices and venues come from a generator seeded with the order id,
+ * so the same order and schedule fill the same way on every run. A limit order never fills through
  * its limit — a buy at or below it, a sell at or above it.
  *
  * @param {object} order parent order: { id, clientOrderId, symbol, side, orderType?, limitPrice? }
@@ -31,7 +31,6 @@ export async function simulateVenueExecution(
   const fills = []
 
   for (const slice of childSlices) {
-    const { selectedVenue } = selectOptimalVenue(slice, benchmarkPrice)
     const id = randomUUID()
 
     let price = Math.max(0.01, Number((benchmarkPrice * (1 + (random() - 0.5) * PRICE_BAND)).toFixed(2)))
@@ -39,14 +38,15 @@ export async function simulateVenueExecution(
       price = order.side === 'BUY' ? Math.min(price, order.limitPrice) : Math.max(price, order.limitPrice)
     }
 
+    const venue = routeChildOrder(random)
     const fill = {
       id,
       orderId: order.id,
       clientOrderId: order.clientOrderId,
       accountId: order.accountId,
-      venue: selectedVenue.id,
+      venue: venue.id,
       // Unique per venue by construction, which is what executions' unique key requires.
-      venueExecId: `VEX-${selectedVenue.id}-${id}`,
+      venueExecId: `VEX-${venue.id}-${id}`,
       symbol: order.symbol,
       side: order.side,
       quantity: slice.quantity,

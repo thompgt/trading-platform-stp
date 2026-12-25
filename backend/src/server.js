@@ -87,6 +87,7 @@ const pipeline = pg
       eventBus,
       quotes,
       participation: config.fillParticipation,
+      ...(config.marketHours ? {} : { isOpen: () => true }),
       logger,
     })
   : null

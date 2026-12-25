@@ -1,7 +1,7 @@
 import { it, expect, beforeEach, afterEach } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import request from 'supertest'
-import { describeDb, freshDatabase, seed, testQuotes } from './harness.js'
+import { alwaysOpen, describeDb, freshDatabase, seed, testQuotes } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { InMemoryEventBus } from '../../src/events/eventBus.js'
@@ -25,7 +25,7 @@ describeDb('changing and ending orders', () => {
     await initSchema(duck)
     prices = { AAPL: 150, IBM: 200 }
     await seed(db.pg)
-    deps = { pg: db.pg, quotes: testQuotes(db.pg, prices) }
+    deps = { pg: db.pg, quotes: testQuotes(db.pg, prices), isOpen: alwaysOpen }
     app = createApp(duck, deps)
   })
   afterEach(() => db?.drop())
@@ -166,5 +166,26 @@ describeDb('changing and ending orders', () => {
     const ioc = await submit({ timeInForce: 'IOC' })
     await executeOrder(deps, ioc)
     expect(await orderOf(ioc)).toMatchObject({ status: 'CANCELLED', filledQuantity: 400 })
+  })
+
+  it('holds an order until its market opens, and cancels one that cannot wait', async () => {
+    prices.AAPL = 130
+    const gtc = await submit({ timeInForce: 'GTC' })
+    const ioc = await submit({ timeInForce: 'IOC' })
+    const at = (instant) => ({ ...deps, isOpen: undefined, now: () => new Date(instant) })
+    const saturday = at('2026-01-10T16:00:00Z')
+    expect((await executeOrder(saturday, gtc)).outcome).toBe('resting')
+    expect((await executeOrder(saturday, ioc)).outcome).toBe('cancelled')
+    expect((await eventsOf(ioc)).at(-1).payload.reason).toMatch(/market is closed/)
+    expect((await executeOrder(at('2026-01-12T14:30:00Z'), gtc)).outcome).toBe('filled')
+  })
+
+  it('does not fill a waiting order on a price that has gone out of date', async () => {
+    const gtc = await submit({ timeInForce: 'GTC' })
+    prices.AAPL = { price: 130, asOf: BAR }
+    const at = (instant) => ({ ...deps, now: () => new Date(instant) })
+    expect((await executeOrder(at('2026-01-12T15:00:00Z'), gtc)).outcome).toBe('resting')
+    prices.AAPL = { price: 130, asOf: new Date('2026-01-09T00:00:00Z') }
+    expect((await executeOrder(at('2026-01-12T15:00:00Z'), gtc)).outcome).toBe('filled')
   })
 })

@@ -1,5 +1,6 @@
 import { httpError } from '../middleware/errors.js'
 import { judgeOrder } from './judge.js'
+import { haltInForce } from './tradingHalt.js'
 import { ORDER_COLUMNS, toApiOrder, toMicros } from './orderShape.js'
 import { ConcurrentModificationError, canTransition, recordOrderEvent, transitionOrder } from './stateMachine.js'
 
@@ -41,6 +42,7 @@ export async function amendOrder(pg, loadQuotes, id, changes, { actor }) {
   const quotes = await loadQuotes(target.account_id, target.symbol)
 
   return pg.transaction(async (tx) => {
+    const halt = await haltInForce(tx)
     // Account before order, the order every writer takes them in.
     await tx.query('SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE', [target.account_id])
     const row = await lockOrder(tx, id)
@@ -63,7 +65,9 @@ export async function amendOrder(pg, loadQuotes, id, changes, { actor }) {
     }
     if (quantity === order.quantity && limitPrice === order.limitPrice) return { order, risk: { decision: 'ACCEPT', reasons: [] } }
 
-    const { risk, facts } = await judgeOrder(tx, { ...order, quantity: open, limitPrice }, quotes, { exceptOrderId: id })
+    const { risk, facts } = await judgeOrder(tx, { ...order, quantity: open, limitPrice }, quotes, {
+      exceptOrderId: id, haltReason: halt?.reason,
+    })
     const from = { quantity: order.quantity, limitPrice: order.limitPrice }
     const event = { fromStatus: order.status, toStatus: order.status, actor, payload: { from, to: { quantity, limitPrice }, ...facts } }
     if (risk.decision === 'REJECT') {

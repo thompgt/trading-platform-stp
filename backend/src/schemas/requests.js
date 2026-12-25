@@ -192,6 +192,8 @@ export const amendOrderBody = z
 
 export const cancelOrderBody = z.object({ reason: z.string().trim().min(1).max(500).optional() })
 
+export const haltTradingBody = z.object({ reason: z.string().trim().min(1, 'reason is required').max(500) })
+
 export const listOrdersQuery = z.object({
   accountId: z.string().trim().min(1).max(50).optional(),
   symbol: symbol.transform((s) => s.toUpperCase()).optional(),

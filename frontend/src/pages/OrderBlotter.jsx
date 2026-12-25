@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Card, Badge } from '../components/ui.jsx'
+import TradingStatus from '../components/TradingStatus.jsx'
 import { get, post, ApiError } from '../api/client.js'
 import { amendOrder, cancelOrder, getLots } from '../api/backend.js'
 import { openEventStream } from '../api/eventStream.js'
@@ -116,6 +117,8 @@ export default function OrderBlotter() {
           <Badge status={stream === 'live' ? 'healthy' : 'warning'}>{STREAM_LABEL[stream]}</Badge>
         </p>
       </div>
+
+      <TradingStatus onChanged={load} />
 
       <OrderTicket onSubmitted={onSubmitted} />
 

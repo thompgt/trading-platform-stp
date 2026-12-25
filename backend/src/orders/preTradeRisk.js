@@ -17,7 +17,8 @@ export const OPTION_PRICE_COLLAR = 0.5
  * rule that judges them.
  *
  * Checks, in the order a trader would want to hear about them:
- *   1. the instrument is known and can be traded, and there is a market price to judge by
+ *   0. trading has not been stopped
+ *   1. the instrument is known and can be traded, and there is a recent market price to judge by
  *   2. a limit is not so far through the market that it can only be a mistake
  *   3. shares are not sold short; contracts may be, against margin
  *   4. buying power covers the cost or margin, with fees
@@ -30,6 +31,8 @@ export const OPTION_PRICE_COLLAR = 0.5
  * @param {number} input.quantity whole shares or contracts
  * @param {number|null} [input.limitPrice] dollars per unit; none for a market order
  * @param {number|null} input.marketPrice
+ * @param {string|null} [input.haltReason] why trading is stopped, when it is
+ * @param {string|null} [input.stalePriceDate] the price's date, when it is too old to trade on
  * @param {number|null} [input.underlyingPrice] for an option
  * @param {number} input.availableCents what the account can still commit
  * @param {number} input.equityCents what the whole account is worth
@@ -40,9 +43,10 @@ export const OPTION_PRICE_COLLAR = 0.5
  */
 export function evaluatePreTrade(input, limits = DEFAULT_LIMITS) {
   const { symbol, instrument, side, quantity, limitPrice = null, marketPrice, underlyingPrice = null } = input
-  const { availableCents, equityCents, position, today } = input
+  const { availableCents, equityCents, position, today, haltReason = null, stalePriceDate = null } = input
   const refuse = (reason) => ({ decision: 'REJECT', reasons: [reason], alerts: [], notionalCents: null, reservedCents: 0 })
 
+  if (haltReason) return refuse(`Trading is stopped: ${haltReason}`)
   if (!instrument) return refuse(`Unknown symbol ${symbol}: fetch its market data, or add it as an instrument, first`)
   const untradable = untradableReason(instrument, today)
   if (untradable) return refuse(untradable)
@@ -52,6 +56,9 @@ export function evaluatePreTrade(input, limits = DEFAULT_LIMITS) {
         ? `No price for ${symbol}: fetch at least 21 daily bars for ${instrument.underlying} first`
         : `No market price for ${symbol}: fetch its market data first`,
     )
+  }
+  if (stalePriceDate) {
+    return refuse(`The latest ${instrument.underlying ?? symbol} price is from ${stalePriceDate}, too old to trade on: fetch its market data first`)
   }
 
   const { multiplier, assetClass } = instrument

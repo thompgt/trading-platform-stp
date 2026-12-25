@@ -1,5 +1,5 @@
 import { accountExposure } from '../books/exposure.js'
-import { marketDate } from '../posttrade/calendar.js'
+import { isoDate, isStalePrice, marketDate } from '../posttrade/calendar.js'
 import { evaluatePreTrade } from './preTradeRisk.js'
 
 /**
@@ -9,11 +9,11 @@ import { evaluatePreTrade } from './preTradeRisk.js'
  * @param {object} tx
  * @param {{ accountId, symbol, side, quantity, limitPrice }} order
  * @param {Map<string, object>} quotes for the order's symbol and everything the account holds
- * @param {{ exceptOrderId?: string }} [options]
+ * @param {{ exceptOrderId?: string, haltReason?: string }} [options]
  * @returns {Promise<{ risk: object, facts: object }>} the decision, and the figures it rested on
  */
-export async function judgeOrder(tx, order, quotes, options) {
-  const exposure = await accountExposure(tx, order.accountId, quotes, options)
+export async function judgeOrder(tx, order, quotes, { exceptOrderId, haltReason } = {}) {
+  const exposure = await accountExposure(tx, order.accountId, quotes, { exceptOrderId })
   const quote = quotes.get(order.symbol)
   const position = exposure.positionIn(order.symbol)
   const risk = evaluatePreTrade({
@@ -23,11 +23,13 @@ export async function judgeOrder(tx, order, quotes, options) {
     limitPrice: order.limitPrice ?? null,
     instrument: quote?.instrument ?? null,
     marketPrice: quote?.price ?? null,
+    stalePriceDate: quote?.asOf && isStalePrice(quote.asOf) ? isoDate(quote.asOf) : null,
     underlyingPrice: quote?.underlyingPrice ?? null,
     availableCents: exposure.availableCents,
     equityCents: exposure.equityCents,
     position,
     today: marketDate(),
+    haltReason,
   })
   return {
     risk,

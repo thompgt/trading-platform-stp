@@ -17,6 +17,7 @@ import { ordersRouter } from '../src/routes/orders.js'
 import { settlementRouter } from '../src/routes/settlement.js'
 import { simulationRouter } from '../src/routes/simulation.js'
 import { strategyRouter } from '../src/routes/strategy.js'
+import { tradingRouter } from '../src/routes/trading.js'
 
 /** Where app.js mounts each file in src/routes. */
 const MOUNTS = {
@@ -34,6 +35,7 @@ const MOUNTS = {
   settlement: ['/api/settlement', settlementRouter()],
   simulation: ['/api/simulation', simulationRouter({})],
   strategy: ['/api/strategy', strategyRouter()],
+  trading: ['/api/trading', tradingRouter()],
 }
 
 function routesOf([prefix, router]) {

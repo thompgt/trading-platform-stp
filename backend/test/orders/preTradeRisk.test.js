@@ -33,6 +33,16 @@ describe('evaluatePreTrade', () => {
     expect(judge({ marketPrice: null })).toMatchObject({ decision: 'REJECT', notionalCents: null })
   })
 
+  it('refuses everything while trading is stopped, even a sale that reduces a position', () => {
+    expect(reasons({ haltReason: 'bad prices' })).toBe('Trading is stopped: bad prices')
+    expect(judge({ haltReason: 'x', side: 'SELL', position: { ...flat, quantity: 100 } }).decision).toBe('REJECT')
+  })
+
+  it('refuses an old price, naming whose it is', () => {
+    expect(reasons({ stalePriceDate: '2025-10-01' })).toMatch(/latest AAPL price is from 2025-10-01, too old/)
+    expect(reasons({ symbol: call.symbol, instrument: call, stalePriceDate: '2025-10-01', underlyingPrice: 150 })).toMatch(/latest AAPL price/)
+  })
+
   describe('price collar', () => {
     it('refuses a limit more than 10% through the market, on the side that would hurt', () => {
       expect(judge({ limitPrice: 165 }).decision).toBe('ACCEPT')

@@ -70,7 +70,7 @@ function periodReturns(equityCurve) {
 /**
  * Pair each BUY with the SELL that closes it. The strategy runner is long-flat only, so
  * trades alternate — but pairing defensively means a malformed tape degrades to "fewer
- * round trips" rather than throwing.
+ * round trips" rather than throwing. Profit is after the fees on both sides.
  */
 export function roundTrips(trades) {
   const closed = []
@@ -80,14 +80,15 @@ export function roundTrips(trades) {
       if (!open) open = trade
     } else if (trade.side === 'SELL' && open) {
       const qty = Math.min(open.qty, trade.qty)
+      const pnl = (trade.price - open.price) * qty - (open.fee ?? 0) - (trade.fee ?? 0)
       closed.push({
         entryTs: open.ts,
         exitTs: trade.ts,
         qty,
         entryPrice: open.price,
         exitPrice: trade.price,
-        pnl: (trade.price - open.price) * qty,
-        returnPct: open.price > 0 ? ((trade.price - open.price) / open.price) * 100 : 0,
+        pnl,
+        returnPct: open.price > 0 ? (pnl / (open.price * qty)) * 100 : 0,
       })
       open = null
     }

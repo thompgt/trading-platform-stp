@@ -58,6 +58,10 @@ const schemas = {
     expiresOn: { type: ['string', 'null'], format: 'date' }, impliedVol: nullable('number'), marginRate: nullable('number'),
     status: { enum: ['ACTIVE', 'EXPIRED'] }, listedOn: { type: 'string', format: 'date' },
   }),
+  TradingHalt: object({
+    id: text, reason: text, haltedBy: text, haltedAt: time, cancelledOrders: { type: 'integer' },
+    resumedBy: nullable('string'), resumedAt: { type: ['string', 'null'], format: 'date-time' },
+  }),
   Account: object({ id: text, name: text, settlementDays: { enum: [0, 1] } }),
   Break: object({
     id: text, breakType: text, reportedBy: text, executionId: text, diagnosis: { type: 'object' },
@@ -109,6 +113,12 @@ export const OPERATIONS = [
   ['patch', '/api/orders/{id}', 'Orders', 'Amend an open order\'s quantity, limit price or both', { body: requests.amendOrderBody, ok: orderResult, errors: [400, 404, 409, 422, 503] }],
   ['post', '/api/orders/{id}/cancel', 'Orders', 'Cancel what is left of an open order', { body: requests.cancelOrderBody, ok: object({ order: ref('Order') }), errors: [400, 404, 409, 503] }],
   ['get', '/api/orders/{id}/events', 'Orders', 'Every state change of an order', { ok: object({ events: list('OrderEvent') }), errors: [400, 404, 503] }],
+  ['get', '/api/trading', 'Orders', 'Whether trading is stopped, and whether the US stock market is open', {
+    ok: object({ halt: { anyOf: [ref('TradingHalt'), { type: 'null' }] }, marketOpen: { type: 'boolean' }, nextOpen: { type: ['string', 'null'], format: 'date-time' } }),
+    errors: [503],
+  }],
+  ['post', '/api/trading/halt', 'Orders', 'Kill switch: cancel every open order and refuse new ones', { body: requests.haltTradingBody, ok: object({ halt: ref('TradingHalt') }), errors: [400, 503] }],
+  ['post', '/api/trading/resume', 'Orders', 'Accept orders again', { ok: object({ halt: ref('TradingHalt') }), errors: [409, 503] }],
   ['get', '/api/instruments', 'Instruments', 'Everything that can be traded or priced', {
     query: Object.entries(jsonSchema(requests.listInstrumentsQuery).properties).map(([name, schema]) => query(name, schema)),
     ok: object({ instruments: list('Instrument') }), errors: [400, 503],

@@ -1,5 +1,3 @@
-import { estimateTransactionCost } from './tca.js'
-
 /**
  * Standard U.S. equities U-shaped intraday volume profile for 10 intervals across the trading day.
  */
@@ -81,27 +79,14 @@ export function generateExecutionSchedule(order, { algo = 'VWAP', slices = 5 } =
 }
 
 /**
- * Route child order to the optimal venue according to liquidity and TCA cost ranking.
+ * Send one child order down the venues, cheapest first. Each venue takes it with its own
+ * probability, since a dark pool only trades when it happens to hold the other side; the last
+ * venue in line always does. How much may trade at all is limited before routing.
+ *
+ * @param {() => number} random uniform [0, 1)
+ * @returns {object} the venue that filled it
  */
-export function selectOptimalVenue(childOrder, benchmarkPrice) {
-  const tca = estimateTransactionCost({
-    quantity: childOrder.quantity,
-    price: benchmarkPrice,
-    algo: childOrder.algo,
-  })
-
-  // Rank venues: prioritize dark liquidity if large order, otherwise lit exchange
-  const ranked = [...VENUES].map((v) => {
-    const totalCostBps = tca.totalSlippageBps + v.feeBps
-    return {
-      ...v,
-      estimatedTotalCostBps: Number(totalCostBps.toFixed(2)),
-    }
-  }).sort((a, b) => a.estimatedTotalCostBps - b.estimatedTotalCostBps)
-
-  return {
-    selectedVenue: ranked[0],
-    rankedVenues: ranked,
-    tca,
-  }
+export function routeChildOrder(random) {
+  const byCost = [...VENUES].sort((a, b) => a.feeBps - b.feeBps)
+  return byCost.find((venue) => random() < venue.fillProb) ?? byCost.at(-1)
 }

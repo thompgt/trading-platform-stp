@@ -47,6 +47,9 @@ export async function freshDatabase() {
   }
 }
 
+/** Lets orders fill whatever time the tests run. */
+export const alwaysOpen = () => true
+
 /** Give every account opening capital and make some shares tradable. */
 export async function seed(pg, { cashCents = 100_000_000, symbols = ['AAPL', 'IBM', 'MSFT', 'ORCL'] } = {}) {
   await fundNewAccounts(pg, cashCents)

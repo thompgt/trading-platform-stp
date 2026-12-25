@@ -1,7 +1,7 @@
 import { it, expect, beforeEach, afterEach } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import request from 'supertest'
-import { describeDb, freshDatabase, seed, testQuotes } from './harness.js'
+import { alwaysOpen, describeDb, freshDatabase, seed, testQuotes } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { applyCorporateActions, recordCorporateActions } from '../../src/books/corporateActions.js'
 import { expireContracts, markContracts } from '../../src/books/contracts.js'
@@ -32,7 +32,7 @@ describeDb('account books', () => {
     await initSchema(duck)
     prices = { AAPL: 150, IBM: 200, MSFT: 400 }
     await seed(db.pg, { cashCents: CASH })
-    deps = { pg: db.pg, db: duck, quotes: testQuotes(db.pg, prices) }
+    deps = { pg: db.pg, db: duck, quotes: testQuotes(db.pg, prices), isOpen: alwaysOpen }
     app = createApp(duck, deps)
   })
   // Whatever a test did, its books must still agree with each other.

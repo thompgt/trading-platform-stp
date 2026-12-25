@@ -45,6 +45,9 @@ const withQuery = (path, params) => {
 
 export const cancelOrder = (id, reason) => post(`/orders/${id}/cancel`, reason ? { reason } : {})
 export const amendOrder = (id, changes) => patch(`/orders/${id}`, changes)
+export const getTradingStatus = () => get('/trading')
+export const haltTrading = (reason) => post('/trading/halt', { reason })
+export const resumeTrading = () => post('/trading/resume')
 export const listOrders = (filters) => get(withQuery('/orders', filters))
 
 export const getAccount = (id) => get(`/accounts/${id}`)

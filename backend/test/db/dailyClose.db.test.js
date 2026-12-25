@@ -1,16 +1,16 @@
 import { it, expect, beforeEach, afterEach } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import request from 'supertest'
-import { describeDb, freshDatabase, seed } from './harness.js'
+import { alwaysOpen, describeDb, freshDatabase, seed } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { callGroqForJson, setInteractionRecorder } from '../../src/agents/llmJson.js'
-import { CLOSE_DELAY_MS, DailyScheduler, closeDay, listDailyRuns, runDailyClose } from '../../src/daily/dailyRun.js'
+import { DailyScheduler, closeDay, listDailyRuns, runDailyClose } from '../../src/daily/dailyRun.js'
 import { loadBars } from '../../src/data/marketData.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { createQuotes } from '../../src/instruments/quotes.js'
 import { executeOrder } from '../../src/pipeline/executeOrder.js'
 import { settleExecution } from '../../src/pipeline/settleExecution.js'
-import { addBusinessDays, isoDate, lastClosedSession } from '../../src/posttrade/calendar.js'
+import { CLOSE_DELAY_MS, addBusinessDays, isoDate, lastClosedSession } from '../../src/posttrade/calendar.js'
 import { aiInteractionStore } from '../../src/stores/aiInteractionStore.js'
 import { z } from 'zod'
 
@@ -32,7 +32,7 @@ describeDb('daily close', () => {
     asOf = lastClosedSession(new Date(), CLOSE_DELAY_MS)
     // What the provider would answer: a price for every session, and any events.
     market = { AAPL: { price: 150 }, SPY: { price: 500 } }
-    deps = { pg: db.pg, db: duck, quotes: createQuotes({ db: duck, pg: db.pg }), benchmark: 'SPY', logger: quiet, fetchData }
+    deps = { pg: db.pg, db: duck, quotes: createQuotes({ db: duck, pg: db.pg }), benchmark: 'SPY', logger: quiet, fetchData, isOpen: alwaysOpen }
     await seed(db.pg, { symbols: ['AAPL'] })
     app = createApp(duck, { ...deps, logger: undefined })
   })

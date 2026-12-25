@@ -3,6 +3,7 @@ import request from 'supertest'
 import { describeDb, freshDatabase, seed } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
+import { addBusinessDays, lastClosedSession } from '../../src/posttrade/calendar.js'
 import { storeBars } from '../../src/data/marketData.js'
 
 describeDb('order intake against Postgres', () => {
@@ -14,11 +15,13 @@ describeDb('order intake against Postgres', () => {
     db = await freshDatabase()
     const duck = openDatabase(':memory:')
     await initSchema(duck)
+    const lastSession = lastClosedSession()
     await storeBars(duck, [
       ...Object.entries({ AAPL: 150, MSFT: 400, IBM: 300, ORCL: 300 }).map(([symbol, close]) => (
-        { symbol, ts: new Date('2026-01-02T00:00:00Z'), open: close, high: close, low: close, close, volume: 1 })),
+        { symbol, ts: new Date(`${lastSession}T00:00:00Z`), open: close, high: close, low: close, close, volume: 1 })),
+      { symbol: 'OLD', ts: addBusinessDays(lastSession, -5), open: 50, high: 50, low: 50, close: 50, volume: 1 },
     ])
-    await seed(db.pg, { symbols: ['AAPL', 'MSFT', 'IBM', 'ORCL', 'UNPRICED'] })
+    await seed(db.pg, { symbols: ['AAPL', 'MSFT', 'IBM', 'ORCL', 'UNPRICED', 'OLD'] })
     app = createApp(duck, { pg: db.pg })
   })
 
@@ -149,5 +152,11 @@ describeDb('order intake against Postgres', () => {
   it('answers 400 for a malformed order id and 404 for an unknown one', async () => {
     expect((await request(app).get('/api/orders/not-a-uuid')).status).toBe(400)
     expect((await request(app).get('/api/orders/00000000-0000-4000-8000-000000000000')).status).toBe(404)
+  })
+
+  it('refuses to trade on an old price, and says how old it is', async () => {
+    const res = await request(app).post('/api/orders').send(limitBuy({ symbol: 'OLD', limitPrice: 50 }))
+    expect(res.status).toBe(422)
+    expect(res.body.error).toMatch(/latest OLD price is from \d{4}-\d\d-\d\d, too old to trade on/)
   })
 })
