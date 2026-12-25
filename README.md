@@ -1,8 +1,12 @@
 # trading-platform-stp
 
-A multi-agent, gen-AI-assisted **straight-through processing (STP) trading platform** — market
-data ingestion, a deterministic bar-by-bar paper-trading replay engine, rules-based risk and
-compliance surveillance, technical analytics, and full Prometheus/Grafana observability.
+A **straight-through processing (STP) paper-trading platform**: orders flow from risk checks to
+execution, settlement and reconciliation without manual steps. Rules make every decision; AI only
+drafts for a person to approve.
+
+It trades stocks, ETFs, options, futures, forwards and CFDs against simulated venues, keeps the
+books in a double-entry ledger, replays strategies bar by bar, and is monitored with OpenTelemetry,
+Prometheus and Grafana. No real orders are ever sent.
 
 ![React](https://img.shields.io/badge/React-61DAFB?style=for-the-badge&logo=react&logoColor=black)
 ![Vite](https://img.shields.io/badge/Vite-646CFF?style=for-the-badge&logo=vite&logoColor=white)
@@ -12,6 +16,8 @@ compliance surveillance, technical analytics, and full Prometheus/Grafana observ
 ![Groq](https://img.shields.io/badge/Groq-F55036?style=for-the-badge&logo=groq&logoColor=white)
 ![Prometheus](https://img.shields.io/badge/Prometheus-E6522C?style=for-the-badge&logo=prometheus&logoColor=white)
 ![Grafana](https://img.shields.io/badge/Grafana-F46800?style=for-the-badge&logo=grafana&logoColor=white)
+![Kafka](https://img.shields.io/badge/Kafka-231F20?style=for-the-badge&logo=apachekafka&logoColor=white)
+![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-425CC7?style=for-the-badge&logo=opentelemetry&logoColor=white)
 
 [![CI](https://github.com/thompgt/trading-platform-stp/actions/workflows/ci.yml/badge.svg)](https://github.com/thompgt/trading-platform-stp/actions/workflows/ci.yml)
 
