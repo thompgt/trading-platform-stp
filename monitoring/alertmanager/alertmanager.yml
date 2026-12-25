@@ -1,0 +1,41 @@
+# Groups, inhibits and routes the alerts Prometheus fires.
+#
+# By default nothing leaves this machine: `ui-only` has no integration, so alerts are seen in the
+# Alertmanager UI and in Grafana. To deliver them to a webhook as well, put its URL in
+# `webhook_url` beside this file (gitignored: such URLs usually carry a token) and restart:
+#   printf '%s' 'https://example.com/hook' > alertmanager/webhook_url
+#   docker compose restart alertmanager
+# The start command in docker-compose.yml then uses the `webhook` receiver. Delete the file and
+# restart to turn it off.
+
+route:
+  receiver: ui-only
+  # One notification per problem: a settlement alert fires once per symbol, and ten symbols
+  # failing together are one incident.
+  group_by: [alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="critical"']
+      group_wait: 5s
+      repeat_interval: 1h
+
+receivers:
+  - name: ui-only
+  - name: webhook
+    webhook_configs:
+      - url_file: /etc/alertmanager/webhook_url
+        send_resolved: true
+
+inhibit_rules:
+  # These look back over 5 to 10 minutes, so they can go on firing on requests from before the
+  # backend died. Deliberately not listed: the business alerts, because wrong books or stuck
+  # orders are a separate problem and not a symptom, and EventLoopBlocked, because a blocked
+  # event loop can be why the scrape fails.
+  - source_matchers: ['alertname="BackendDown"']
+    target_matchers: ['alertname=~"HighErrorRate|SlowRequests|LlmFailureRate"']
+
+  # The collector cannot export to a Tempo that is down.
+  - source_matchers: ['alertname="MonitoringTargetDown"', 'job="tempo"']
+    target_matchers: ['alertname="TraceExportFailing"']
