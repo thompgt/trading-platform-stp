@@ -1,0 +1,11 @@
+telemetry:
+  enabled: false
+# Otherwise the UI asks for an email address on the first visit.
+nux:
+  enabled: false
+concurrency:
+  runs:
+    max_concurrent_runs: 2
+  pools:
+    # The backend runs one archive export at a time and answers 409 to a second.
+    default_limit: 1
