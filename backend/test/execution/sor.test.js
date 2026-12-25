@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { estimateTransactionCost } from '../../src/execution/tca.js'
-import { generateExecutionSchedule, allocateShares } from '../../src/execution/sor.js'
+import { VENUES, generateExecutionSchedule, allocateShares, routeChildOrder } from '../../src/execution/sor.js'
+import { seededRandom } from '../../src/lib/seededRandom.js'
 import { simulateVenueExecution } from '../../src/execution/venueSim.js'
 import { InMemoryEventBus } from '../../src/events/eventBus.js'
 import { TOPICS } from '../../src/events/topics.js'
@@ -78,12 +79,30 @@ describe('Smart Order Router & TCA', () => {
     expect(allocateShares(3, [5, 5, 5, 5, 5])).toEqual([1, 1, 1, 0, 0])
   })
 
+  it('tries the cheapest venue first and falls through to a lit exchange', () => {
+    const draws = (...values) => () => values.shift()
+    expect(routeChildOrder(draws(0.1)).id).toBe('DARK_POOL_CROSS')
+    expect(routeChildOrder(draws(0.9, 0.1)).id).toBe('INTERNAL_CROSS')
+    expect(routeChildOrder(draws(0.9, 0.9, 0.1)).id).toBe('LIT_NASDAQ')
+    expect(routeChildOrder(() => 0.99).id).toBe('LIT_NYSE')
+  })
+
+  it('spreads many fills over the venues in line with their fill probabilities', () => {
+    const random = seededRandom('routing')
+    const counts = Object.fromEntries(VENUES.map((v) => [v.id, 0]))
+    for (let i = 0; i < 10_000; i++) counts[routeChildOrder(random).id]++
+    expect(counts.DARK_POOL_CROSS / 10_000).toBeCloseTo(0.45, 1)
+    expect(counts.INTERNAL_CROSS / 10_000).toBeCloseTo(0.55 * 0.2, 1)
+    expect(counts.LIT_NASDAQ / 10_000).toBeCloseTo(0.55 * 0.8 * 0.95, 1)
+    expect(counts.LIT_NYSE).toBeGreaterThan(0)
+  })
+
   it('fills the same order at the same prices on every run', async () => {
     const order = { id: 'ord-repeat', clientOrderId: 'c', accountId: 'A', symbol: 'MSFT', side: 'BUY', quantity: 600 }
     const slices = generateExecutionSchedule(order, { algo: 'TWAP', slices: 3 })
     const a = await simulateVenueExecution(order, slices, 400)
     const b = await simulateVenueExecution(order, slices, 400)
-    expect(a.map((f) => f.price)).toEqual(b.map((f) => f.price))
+    expect(a.map((f) => [f.price, f.venue])).toEqual(b.map((f) => [f.price, f.venue]))
     expect(new Set([...a, ...b].map((f) => f.venueExecId)).size).toBe(6)
   })
 
