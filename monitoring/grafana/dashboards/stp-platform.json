@@ -444,8 +444,13 @@
               {
                 "id": "links",
                 "value": [{ "title": "Open this order's trace", "url": "/d/stp-trace?var-traceId=${__value.raw}&${__url_time_range}" }]
-              }
+              },
+              { "id": "custom.width", "value": 170 }
             ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Start time" },
+            "properties": [{ "id": "custom.width", "value": 160 }]
           },
           {
             "matcher": { "id": "byRegexp", "options": "Service|Name" },
