@@ -27,8 +27,8 @@ added at the same time.
 | 1 | ✅ Cancel an order | No API or button | 1 | S |
 | 2 | ✅ Amend price or quantity | Not possible | 2 | M |
 | 3 | ✅ Expire `DAY` orders at the close | They wait forever | 1 | S |
-| 4 | Respect market hours | Orders fill at any time, on any day | 1 | S |
-| 5 | **Bug:** order routing | Every fill goes to the dark pool; fill probability is ignored | 1 | S |
+| 4 | ✅ Respect market hours | Orders fill at any time, on any day | 1 | S |
+| 5 | ✅ **Bug:** order routing | Every fill goes to the dark pool; fill probability is ignored | 1 | S |
 | 6 | Realistic fill prices | Random ±0.05%; the cost model never affects the price | 1 | M |
 | 7 | ✅ Partial fills limited by volume | Any size fills completely | 2 | M |
 | 8 | TWAP/VWAP spread over the day | All slices fill at once | 2 | M |
@@ -44,10 +44,10 @@ added at the same time.
 | 13 | ✅ **Bug:** can't reduce a large position | Selling part of a 90% holding is rejected | 1 | S |
 | 14 | ✅ **Bug:** no price sanity check | A buy limit at 100x the market price is accepted | 1 | S |
 | 15 | ✅ Concentration should count all holdings | Uses only cash plus the one stock | 1 | S |
-| 16 | Kill switch: stop trading, cancel everything | None | 1 | S |
+| 16 | ✅ Kill switch: stop trading, cancel everything | None | 1 | S |
 | 17 | Daily loss limit | None | 1 | M |
 | 18 | Maximum order size and orders per minute | Only a 1-billion-share cap | 1 | S |
-| 19 | Reject stale prices | A months-old close is accepted | 1 | S |
+| 19 | ✅ Reject stale prices | A months-old close is accepted | 1 | S |
 | 20 | Limits stored per account, with history | Hard-coded | 2 | M |
 | 21 | Restricted list and duplicate-order warning | None | 2 | S |
 
@@ -98,8 +98,8 @@ added at the same time.
 
 | # | Item | Today | Do | Size |
 |---|---|---|---|---|
-| 50 | Remove look-ahead | Trades at the same close that gave the signal | 1 | S |
-| 51 | Trading costs in backtests | None | 1 | S |
+| 50 | ✅ Remove look-ahead | Trades at the same close that gave the signal | 1 | S |
+| 51 | ✅ Trading costs in backtests | None | 1 | S |
 | 52 | Out-of-sample and walk-forward tests | None | 2 | M |
 | 53 | Multi-asset portfolios with position sizing | One stock, all in or all out | 2 | L |
 | 54 | Send strategy signals to the order pipeline | Not connected | 2 | M |
