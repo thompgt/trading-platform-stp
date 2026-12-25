@@ -21,11 +21,10 @@ processors:
     spike_limit_mib: 50
 
 exporters:
-  otlp_grpc/tempo:
-    endpoint: tempo:4317
-    tls:
-      # Never leaves the Compose network.
-      insecure: true
+  # HTTP rather than gRPC: after an outage a gRPC connection waits up to two minutes before it
+  # tries again, so traces were still being lost once Tempo was back.
+  otlp_http/tempo:
+    endpoint: http://tempo:4318
     # Batching belongs to the exporter: the separate `batch` processor is deprecated.
     sending_queue:
       batch:
@@ -42,7 +41,7 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter]
-      exporters: [otlp_grpc/tempo]
+      exporters: [otlp_http/tempo]
   telemetry:
     # The collector's own metrics, for Prometheus to scrape. Nothing is pushed anywhere.
     metrics:
