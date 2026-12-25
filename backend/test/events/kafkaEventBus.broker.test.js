@@ -4,7 +4,8 @@
  * kafkajs has had no release since 2023 while brokers have since removed old protocol
  * versions, and only a real broker can show the two still understand each other. Runs when
  * `TEST_KAFKA_BROKERS` lists one (e.g. `localhost:19092` for the compose stack) and is
- * skipped otherwise. Topics are created under random names and deleted afterwards.
+ * skipped otherwise. Its topic and consumer groups have
+ * random names and are deleted afterwards.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { randomBytes } from 'node:crypto'
@@ -18,6 +19,7 @@ const quiet = { info() {}, warn() {}, error() {}, debug() {} }
 describe.skipIf(!brokers)('KafkaEventBus on a real broker', () => {
   const suffix = randomBytes(6).toString('hex')
   const topic = `stp-test.${suffix}`
+  const groupId = (name) => `stp-test-${suffix}-${name}`
   let bus
 
   async function withAdmin(work) {
@@ -40,7 +42,10 @@ describe.skipIf(!brokers)('KafkaEventBus on a real broker', () => {
 
   afterAll(async () => {
     if (!bus) return
-    await withAdmin((admin) => admin.deleteTopics({ topics: [topic] }))
+    await withAdmin(async (admin) => {
+      await admin.deleteGroups(['a', 'b'].map(groupId))
+      await admin.deleteTopics({ topics: [topic] })
+    })
     await bus.close()
   }, 30_000)
 
@@ -54,7 +59,7 @@ describe.skipIf(!brokers)('KafkaEventBus on a real broker', () => {
     const received = { a: [], b: [] }
     const unsubscribers = []
     for (const group of ['a', 'b']) {
-      unsubscribers.push(await bus.subscribe(topic, `stp-test-${suffix}-${group}`, (evt, meta) => {
+      unsubscribers.push(await bus.subscribe(topic, groupId(group), (evt, meta) => {
         received[group].push({ evt, meta })
       }))
     }
