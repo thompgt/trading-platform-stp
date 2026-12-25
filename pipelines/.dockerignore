@@ -1,0 +1,5 @@
+*
+!pyproject.toml
+!uv.lock
+!stp_pipelines/*.py
+!dagster_home/dagster.yaml

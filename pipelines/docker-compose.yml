@@ -1,0 +1,28 @@
+# Dagster for the market data refresh and the Parquet archive. Separate from the main stack, so
+# it only runs when started here. Its schedules start turned off; see README.md.
+#
+#   cd pipelines && docker compose up -d --build
+#   UI: http://localhost:3005
+name: stp-pipelines
+
+services:
+  dagster:
+    build: .
+    image: stp-pipelines:local
+    restart: unless-stopped
+    init: true
+    ports:
+      # The UI has no login, so it is only published to this machine.
+      - '127.0.0.1:${DAGSTER_PORT:-3005}:3000'
+    environment:
+      STP_API_URL: ${STP_API_URL:-http://host.docker.internal:4000}
+      STP_API_KEY: ${STP_API_KEY:?set STP_API_KEY to the API_KEY of the backend}
+    volumes:
+      - dagster-home:/opt/dagster_home
+      # Over the volume, which would otherwise keep the settings of the first start.
+      - ./dagster_home/dagster.yaml:/opt/dagster_home/dagster.yaml:ro
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+
+volumes:
+  dagster-home:
