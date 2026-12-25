@@ -421,7 +421,9 @@ trading-platform-stp/
 │     ├─ provisioning/            datasource + dashboard providers (no setup wizard)
 │     └─ dashboards/stp-platform.json
 │
-├─ .github/workflows/ci.yml       lint and unit tests for both packages, on pull requests
+├─ pipelines/                     Dagster project (Python): bars, quality, archive; schedules off
+│
+├─ .github/workflows/ci.yml       lint and unit tests for all three, on pull requests
 ├─ docs/screenshots/              UI and Grafana screenshots used below
 └─ workplan.md                    full design doc: agent roster, lifecycle, AWS, roadmap
 ```
@@ -1015,8 +1017,9 @@ schema retries, risk/compliance counts, and a live table of replay sessions.
 
 ### Grafana — the same metrics over time
 
-One provisioned dashboard, four rows: **paper trading performance** (cumulative P&L, drawdown
-from peak, session equity, exposure and trade count, risk alerts); **service health** (request
+The main dashboard has five rows: **paper trading performance** (cumulative P&L, drawdown
+from peak, session equity, exposure and trade count, risk alerts); **alerts & order traces** (added
+since this picture was taken); **service health** (request
 rate by route, latency quantiles, memory, CPU, event-loop lag, DuckDB query time, per-agent Groq
 latency and outcomes including schema retries); **replay engine** (replay latency by strategy
 kind, active sessions and action rates, per-symbol return against Sharpe); and **market data,
@@ -1024,6 +1027,17 @@ signals & load** (bars ingested, Yahoo fetch latency by outcome, signals by dire
 requests). Stepping a replay in the UI moves the P&L panels live.
 
 ![Grafana dashboard](./docs/screenshots/grafana.png)
+
+### Order trace — one order from request to settlement
+
+Opened from "Recent orders, traced" on the dashboard: 168 steps, from the API call through the event
+bus, five fills and their settlement.
+
+![Order trace](./docs/screenshots/order-trace.png)
+
+### Dagster — schedules, off by default
+
+![Dagster schedules](./docs/screenshots/dagster-schedules.png)
 
 ### Technical Analytics — deterministic indicators and signals
 
