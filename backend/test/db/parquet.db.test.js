@@ -16,12 +16,15 @@ describeDb('Parquet archive', () => {
   let copies
   let reads = 0
   let day
+  let duck
+  const post = (options, body) =>
+    request(createApp(duck, { pg: db.pg, archiveDir: dir, ...options })).post('/api/ops/archive').send(body)
 
   beforeAll(async () => {
     db = await freshDatabase()
     dir = await mkdtemp(path.join(tmpdir(), "stp-archive-it's-"))
     copies = await mkdtemp(path.join(tmpdir(), 'stp-archive-copies-'))
-    const duck = openDatabase(':memory:')
+    duck = openDatabase(':memory:')
     await initSchema(duck)
     await seed(db.pg)
     const deps = { pg: db.pg, quotes: testQuotes(db.pg, { AAPL: 150.25 }), isOpen: alwaysOpen }
@@ -73,5 +76,41 @@ describeDb('Parquet archive', () => {
 
   it('writes nothing for a day with no rows', async () => {
     expect(await exportParquet({ pg: db.pg, dir, from: '2020-01-01', to: '2020-01-02' })).toEqual([])
+  })
+
+  it('is exported by the API, which names files without their folder on the server', async () => {
+    const { body } = await post({}, { from: day, to: day }).expect(200)
+    expect(body).toMatchObject({ from: day, to: day })
+    expect(body.files.map((f) => f.file)).toEqual(['order_events', 'executions', 'journal_lines'].map((d) => `${d}/dt=${day}/data.parquet`))
+    const [{ n }] = await read('journal_lines', 'count(*)::INT n')
+    expect(body.files[2].rows).toBe(n)
+    expect((await post({}, { from: '2020-01-01', to: '2020-01-31' }).expect(200)).body.files).toEqual([])
+  })
+
+  it('refuses a second export of the same file while one is being written, then allows it', async () => {
+    let release
+    const held = new Promise((resolve) => { release = resolve })
+    let took
+    const locked = new Promise((resolve) => { took = resolve })
+    const other = db.pg.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`archive:executions:${day}`])
+      took()
+      await held
+    })
+    await locked
+    const { body } = await post({}, { from: day, to: day }).expect(409)
+    expect(body.kind).toBe('already_running')
+    release()
+    await other
+    await post({}, { from: day, to: day }).expect(200)
+  })
+
+  it('answers one of two overlapping calls and tells the other to wait', async () => {
+    const app = createApp(duck, { pg: db.pg, archiveDir: dir })
+    const send = () => request(app).post('/api/ops/archive').send({ from: day, to: day })
+    const statuses = (await Promise.all([send(), send()])).map((r) => r.status).sort()
+    expect(statuses).toEqual([200, 409])
+    await send().expect(200)
+    expect(await readdir(path.join(dir, 'executions', `dt=${day}`))).toEqual(['data.parquet'])
   })
 })

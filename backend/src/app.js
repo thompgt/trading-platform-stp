@@ -46,6 +46,7 @@ const DEFAULT_JSON_LIMIT = '2mb'
  * @param {object|null} [options.quotes] prices for every instrument; built from the two stores by default
  * @param {string} [options.benchmark] symbol portfolios are compared with
  * @param {object|null} [options.scheduler] the daily close, so it can be started by hand
+ * @param {string} [options.archiveDir] where Parquet files go; ARCHIVE_DIR by default
  * @param {Function} [options.fetchData] downloads bars, for tests
  * @param {object|null} [options.eventBus] event bus the live stream relays; none disables it
  */
@@ -63,6 +64,7 @@ export function createApp(
     eventBus = null,
     benchmark = 'SPY',
     scheduler = null,
+    archiveDir,
     fetchData,
   } = {},
 ) {
@@ -113,7 +115,7 @@ export function createApp(
   const hub = eventBus ? new StreamHub({ eventBus, isDraining, logger }) : null
   app.locals.streamHub = hub
   app.use('/api/events', eventsRouter({ hub }))
-  app.use('/api/ops', rateLimit({ windowMs: 60_000, max: 20 }), opsRouter({ pg, scheduler }))
+  app.use('/api/ops', rateLimit({ windowMs: 60_000, max: 20 }), opsRouter({ pg, scheduler, archiveDir }))
 
   // Last-resort handler: never leak stack traces or internals, always return JSON. Routes
   // reach it with next(err) rather than writing their own catch-block response.
