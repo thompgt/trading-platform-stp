@@ -6,10 +6,12 @@
 # what to actually do — an alert with no response is a notification, and notifications get
 # muted until the one that mattered is muted too.
 #
-# Two families, because they fail differently:
+# Three families, because they fail differently:
 #   - *Platform* rules (up, latency, error rate, event loop) — the service is unhealthy.
 #   - *Business* rules (settlement out of balance, unreconciled, STP rate) — the service is
 #     fine and the numbers are wrong, which on a settlement platform is the worse case.
+#   - *Monitoring* rules (a component down, traces or alerts not getting through) — the service
+#     may be fine, but this stack would not tell you if it were not.
 
 groups:
   - name: stp-platform
@@ -174,3 +176,46 @@ groups:
             A failed step is retried on every sweep, so a steady error count means the same
             order or fill is failing over and over rather than one that recovered.
           runbook: 'docs/runbook.md#pipelineerrors'
+
+  - name: stp-monitoring
+    rules:
+      - alert: MonitoringTargetDown
+        expr: up{job=~"otel-collector|tempo|alertmanager"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Monitoring component {{ $labels.job }} is down'
+          description: >-
+            Prometheus cannot reach {{ $labels.job }}. The platform itself is not affected, but
+            traces are being lost (otel-collector, tempo) or alerts are not being grouped and
+            delivered (alertmanager).
+          runbook: 'docs/runbook.md#monitoringtargetdown'
+
+      - alert: TraceExportFailing
+        # Counted only once the collector has given up retrying, so any increase is spans lost.
+        # The second metric is spans dropped because the queue was already full.
+        expr: |
+          sum(increase({__name__=~"otelcol_exporter_(send|enqueue)_failed_spans_total"}[10m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The collector is dropping traces'
+          description: >-
+            The backend is sending traces and the collector is receiving them, but Tempo is not
+            accepting them. Orders are unaffected; their traces are being lost.
+          runbook: 'docs/runbook.md#traceexportfailing'
+
+      - alert: AlertDeliveryFailing
+        expr: sum by (integration) (increase(alertmanager_notifications_failed_total[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Alerts are not reaching the {{ $labels.integration }}'
+          description: >-
+            Alertmanager cannot deliver notifications, so anyone relying on them has stopped
+            hearing about problems. This alert has the same trouble: look for it in the
+            Alertmanager UI or in Grafana. Cannot fire unless a webhook is configured.
+          runbook: 'docs/runbook.md#alertdeliveryfailing'
