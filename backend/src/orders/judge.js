@@ -9,11 +9,11 @@ import { evaluatePreTrade } from './preTradeRisk.js'
  * @param {object} tx
  * @param {{ accountId, symbol, side, quantity, limitPrice }} order
  * @param {Map<string, object>} quotes for the order's symbol and everything the account holds
- * @param {{ exceptOrderId?: string }} [options]
+ * @param {{ exceptOrderId?: string, haltReason?: string }} [options]
  * @returns {Promise<{ risk: object, facts: object }>} the decision, and the figures it rested on
  */
-export async function judgeOrder(tx, order, quotes, options) {
-  const exposure = await accountExposure(tx, order.accountId, quotes, options)
+export async function judgeOrder(tx, order, quotes, { exceptOrderId, haltReason } = {}) {
+  const exposure = await accountExposure(tx, order.accountId, quotes, { exceptOrderId })
   const quote = quotes.get(order.symbol)
   const position = exposure.positionIn(order.symbol)
   const risk = evaluatePreTrade({
@@ -29,6 +29,7 @@ export async function judgeOrder(tx, order, quotes, options) {
     equityCents: exposure.equityCents,
     position,
     today: marketDate(),
+    haltReason,
   })
   return {
     risk,

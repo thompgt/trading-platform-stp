@@ -7,6 +7,7 @@ import { heldSymbols } from '../books/exposure.js'
 import { nextSessionClose } from '../posttrade/calendar.js'
 import { amendOrder, cancelOrder } from '../orders/changeOrder.js'
 import { judgeOrder } from '../orders/judge.js'
+import { haltInForce } from '../orders/tradingHalt.js'
 import { recordOrderEvent, transitionOrder } from '../orders/stateMachine.js'
 import { ORDER_COLUMNS, toApiOrder, toApiOrderEvent, toMicros } from '../orders/orderShape.js'
 
@@ -168,6 +169,8 @@ async function submitOrder(tx, { order, idempotencyKey, requestHash, quotes }) {
     return { ...previous.response_body, replay: true }
   }
 
+  const halt = await haltInForce(tx)
+
   // Lock the account for the rest of the transaction: buying power is read, judged and
   // spent here, and two orders for one account must not both spend the same cash.
   const account = await tx.one(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [order.accountId])
@@ -226,7 +229,7 @@ async function submitOrder(tx, { order, idempotencyKey, requestHash, quotes }) {
 
   const pending = await transitionOrder(tx, created, 'PENDING_RISK', { actor: 'pre-trade-risk' })
 
-  const { risk, facts } = await judgeOrder(tx, order, quotes)
+  const { risk, facts } = await judgeOrder(tx, order, quotes, { haltReason: halt?.reason })
   const accepted = risk.decision === 'ACCEPT'
   if (accepted) await tx.query('UPDATE orders SET reserved_cents = $1 WHERE id = $2', [risk.reservedCents, pending.id])
   const final = await transitionOrder(tx, pending, accepted ? 'WORKING' : 'REJECTED', {
