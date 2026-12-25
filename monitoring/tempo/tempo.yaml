@@ -13,6 +13,12 @@ distributor:
         grpc:
           endpoint: 0.0.0.0:4317
 
+query_frontend:
+  # A search leaves out the newest traces, by default those of the last 30 seconds, in case a
+  # large cluster has not caught up with them. One process has, and someone who just placed an
+  # order wants to see it.
+  query_end_cutoff: 5s
+
 storage:
   trace:
     backend: local
