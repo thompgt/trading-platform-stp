@@ -41,32 +41,57 @@ services:
       retries: 10
       start_period: 10s
 
-  # The event bus for order, fill and settlement events: Kafka-compatible, a single binary,
-  # no JVM or ZooKeeper. The backend's outbox relay publishes committed events here.
-  redpanda:
-    image: docker.redpanda.com/redpandadata/redpanda:v24.2.14
-    container_name: stp-redpanda
+  # The event bus for order, fill and settlement events. One KRaft node: it is its own
+  # controller, so there is no ZooKeeper. The backend's outbox relay publishes committed
+  # events here.
+  kafka:
+    image: apache/kafka:4.3.0
+    container_name: stp-kafka
     restart: unless-stopped
-    command:
-      - redpanda start
-      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
-      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:${KAFKA_PORT:-19092}
-      - --mode dev-container
-      - --smp 1
-      - --memory 512M
+    environment:
+      # Setting any KAFKA_* property makes the image drop its whole default config, so
+      # everything that must differ from Kafka's own defaults is listed here.
+      KAFKA_NODE_ID: '1'
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      # The controller has one client, this same process, so it stays on loopback.
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,EXTERNAL://0.0.0.0:19092,CONTROLLER://localhost:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:${KAFKA_PORT:-19092}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # On the volume below. Kafka's default is under /tmp, which a new container loses.
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # The backend creates its topics at boot, so a misspelled name fails instead of
+      # quietly becoming a new topic.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+      # Kafka's defaults expect three brokers; with one, consumer groups would never start.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: '1'
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1'
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: '1'
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: '1'
+      # Each group has one consumer per instance, so there is no one to wait three seconds for.
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
     ports:
-      # For tools on this machine (rpk, kcat). The backend uses the internal listener.
+      # For tools on this machine (kcat, a backend under `npm run dev`). The backend here
+      # uses the internal listener.
       - '127.0.0.1:${KAFKA_PORT:-19092}:19092'
     volumes:
-      - redpanda-data:/var/lib/redpanda/data
-      # Turns off Redpanda's vendor metrics reporter from the first boot; see the file.
-      - ./redpanda/.bootstrap.yaml:/etc/redpanda/.bootstrap.yaml:ro
+      - kafka-data:/var/lib/kafka/data
     healthcheck:
-      test: ['CMD-SHELL', 'rpk cluster health | grep -q "Healthy:.*true"']
-      interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 10s
+      # Asks the broker for its topics, so it passes only once requests are answered. Each
+      # check starts a JVM: frequent while booting, so the backend is not kept waiting, then
+      # rare.
+      test: ['CMD-SHELL', 'KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 3s
+    # Room to flush and close the logs; a killed broker has to recover them on the next start.
+    stop_grace_period: 30s
 
   backend:
     build:
@@ -92,7 +117,7 @@ services:
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       DATABASE_URL: postgres://${POSTGRES_USER:-stp}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-stp}
       EVENT_BUS: kafka
-      KAFKA_BROKERS: redpanda:9092
+      KAFKA_BROKERS: kafka:9092
     volumes:
       - backend-data:/app/data
     depends_on:
@@ -100,7 +125,7 @@ services:
         # Not `service_started`: the backend migrates on boot, so it needs a database that
         # accepts connections, not merely a container that exists.
         condition: service_healthy
-      redpanda:
+      kafka:
         condition: service_healthy
     # Give the drain in src/lifecycle.js room to finish before Docker escalates to SIGKILL:
     # comfortably above SHUTDOWN_DRAIN_MS + SHUTDOWN_TIMEOUT_MS.
@@ -125,4 +150,4 @@ services:
 volumes:
   backend-data:
   postgres-data:
-  redpanda-data:
+  kafka-data:

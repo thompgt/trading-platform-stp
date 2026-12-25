@@ -90,10 +90,11 @@ export class KafkaEventBus {
   }
 
   /**
-   * Create the platform's topics if they do not exist. Redpanda (like a production Kafka)
-   * ships with topic auto-creation off, and a producer writing to a missing topic does not
-   * fail — it waits for metadata that never arrives. Creating them up front makes the first
-   * publish behave like every other one. Idempotent: existing topics are left as they are.
+   * Create the platform's topics if they do not exist. The broker in docker-compose.yml (like
+   * most production ones) has topic auto-creation off, and a producer writing to a missing
+   * topic does not fail at once — it keeps retrying for metadata that never arrives. Creating
+   * them up front makes the first publish behave like every other one. Idempotent: existing
+   * topics are left as they are.
    *
    * @param {string[]} topics
    * @param {object} [options]
