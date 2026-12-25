@@ -5,7 +5,7 @@
 #   SPA:  http://localhost:8080   (FRONTEND_PORT to move it)
 #   API:  http://localhost:4000/api/health  (BACKEND_PORT to move it)
 #
-# The monitoring stack (Prometheus + Grafana) stays in `monitoring/docker-compose.yml` and is
+# The monitoring stack (metrics, traces and alerts) stays in `monitoring/docker-compose.yml` and is
 # started separately. It scrapes the backend through the published host port, so it works the
 # same whether the backend runs here or with `npm run dev`.
 #
@@ -118,6 +118,9 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-stp}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-stp}
       EVENT_BUS: kafka
       KAFKA_BROKERS: kafka:9092
+      # Traces go to the collector in monitoring/ when this is set, for example to
+      # http://host.docker.internal:4318. Empty, nothing is traced.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     volumes:
       - backend-data:/app/data
     depends_on:

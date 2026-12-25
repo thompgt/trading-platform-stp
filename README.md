@@ -158,8 +158,8 @@ README describes what is actually built and running.
   timing, Postgres query timing and pool saturation (a slow query and an exhausted pool look
   identical from the API and have opposite fixes), upstream fetch latency by outcome, per-agent
   LLM latency and outcomes, plus live trading gauges (equity, P&L, drawdown, exposure, Sharpe)
-- **Prometheus + Grafana in Docker Compose**, fully file-provisioned (datasource and dashboard
-  live in git, exist on first boot)
+- **Prometheus, Grafana, Tempo, Alertmanager and an OpenTelemetry Collector in Docker Compose**, fully
+  file-provisioned (data sources, dashboards and alert rules live in git, exist on first boot)
 
 **Testing**
 - **Vitest** on both sides; Groq is mocked so the LLM paths are testable without an API key, and
@@ -232,6 +232,10 @@ flowchart TB
     Routes --> Metrics
     Metrics --> Prom
     Prom --> Graf
+    Prom --> Alerts["Alertmanager"]
+    Routes -.->|OpenTelemetry traces| Otel["Collector → Tempo"]
+    Pipe -.-> Otel
+    Otel --> Graf
     LivePages -->|System Health page| Metrics
 ```
 
@@ -411,7 +415,7 @@ trading-platform-stp/
 │     └─ data/mockData.js         placeholder data for pages ahead of their backend agents
 │
 ├─ monitoring/                    observes the backend; backend itself runs on the host
-│  ├─ docker-compose.yml          Prometheus v3.1.0 (:9090) + Grafana 11.5.1 (:3001)
+│  ├─ docker-compose.yml          Prometheus (:9090), Grafana (:3001), Alertmanager (:9094), OpenTelemetry Collector (:4318), Tempo
 │  ├─ prometheus/prometheus.yml   5s scrape of host.docker.internal:4000/metrics
 │  └─ grafana/
 │     ├─ provisioning/            datasource + dashboard providers (no setup wizard)
@@ -663,9 +667,10 @@ described. Import the URL into Postman, Insomnia, Bruno or any OpenAPI viewer or
 
 ### Tracing
 
-With `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`, the backend sends OpenTelemetry traces to
-any OTLP collector there, such as [Jaeger](https://www.jaegertracing.io/download/), which is free
-and runs as a single binary (UI on port 16686). One trace follows an order from the request through
+With `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`, the backend sends OpenTelemetry traces to the
+collector in the [monitoring stack](#monitoring-stack-docker), which stores them in Tempo for three
+days. Grafana lists recent orders, and a trace ID opens that order's path. Any other OTLP collector
+works too. For the backend in Docker, use `http://host.docker.internal:4318`. One trace follows an order from the request through
 risk, every fill and settlement, with its SQL statements: the trace context travels in the outbox
 event, so the link survives the event bus. Work
 picked up by the recovery sweep instead of an event is not traced.
@@ -891,7 +896,10 @@ docker compose up -d
 |---|---|
 | Grafana | http://localhost:3001 — `admin` / `admin`, anonymous viewing enabled |
 | Dashboard | http://localhost:3001/d/stp-platform/stp-trading-platform |
+| Order trace | opened from "Recent orders, traced" on the dashboard |
 | Prometheus | http://localhost:9090 |
+| Alertmanager | http://localhost:9094 (`ALERTMANAGER_PORT` to move it) |
+| Trace intake | http://localhost:4318, OTLP/HTTP (`OTLP_HTTP_PORT` to move it) |
 
 The datasource and dashboard are provisioned from files
 (`monitoring/grafana/provisioning/`, `monitoring/grafana/dashboards/`), so the dashboard lives
@@ -899,9 +907,14 @@ in git and exists on first boot — no setup wizard, and edits to the JSON are p
 restarting the container. The stack only *observes* the backend; the backend runs on the host,
 which is why Prometheus scrapes `host.docker.internal:4000` rather than a Compose service name.
 
+Prometheus evaluates the rules in `monitoring/prometheus/alerts.yml` and Alertmanager groups what
+fires. Alerts show in Grafana and Alertmanager and are sent nowhere by default. To send them to a
+webhook, put its URL in `monitoring/alertmanager/webhook_url` (gitignored) and run
+`docker compose restart alertmanager`. Each alert has a section in the [runbook](docs/runbook.md).
+
 Anonymous access and the default `admin`/`admin` credentials are deliberate for a local sandbox
-and should not be carried into a real deployment (see `workplan.md` §9). Both ports are bound to
-`127.0.0.1`, and Grafana's outbound calls (usage reporting, update checks, news feed) are turned
+and should not be carried into a real deployment (see `workplan.md` §9). All ports are bound to
+`127.0.0.1`, and Grafana's outbound calls (usage reporting, update checks, news feed, default plugin downloads) are turned
 off, so the monitoring stack makes no requests to the internet once its images are pulled.
 
 ### Pipelines (Dagster)
