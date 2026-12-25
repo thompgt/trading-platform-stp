@@ -31,7 +31,7 @@ uv sync
 DAGSTER_HOME="$PWD/dagster_home" uv run dagster dev -p 3005
 ```
 
-To run something by hand, open **Assets**, pick one and press **Materialize**. The archive takes a
+To run something by hand, open **Catalog**, pick an asset and press **Materialize**. The archive takes a
 range of days, up to 31 per run.
 
 ## Schedules are off
