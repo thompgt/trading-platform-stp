@@ -201,6 +201,18 @@ def test_archives_a_range_of_days_in_one_request(backend, stp):
     )
     assert result.success
     assert backend.calls(ARCHIVE) == [{"from": "2026-10-30", "to": "2026-11-03"}]
+    # The fake has rows for the first day only; the other days must not claim them.
+    recorded = {
+        event.partition: event.metadata["rows"].value
+        for event in result.asset_materializations_for_node("parquet_archive")
+    }
+    assert recorded == {
+        "2026-10-30": 10,
+        "2026-10-31": 0,
+        "2026-11-01": 0,
+        "2026-11-02": 0,
+        "2026-11-03": 0,
+    }
 
 
 def test_a_failed_archive_fails_the_run(backend, stp):

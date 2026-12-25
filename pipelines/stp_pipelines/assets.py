@@ -145,7 +145,7 @@ archive_days = dg.DailyPartitionsDefinition(start_date="2026-07-21", timezone="U
     backfill_policy=dg.BackfillPolicy.multi_run(MAX_ARCHIVE_DAYS),
     pool="stp_archive",
 )
-def parquet_archive(context: dg.AssetExecutionContext, stp: StpApi) -> dg.MaterializeResult:
+def parquet_archive(context: dg.AssetExecutionContext, stp: StpApi) -> None:
     """Order events, executions and journal lines of a UTC day, as Parquet files on the backend.
 
     Running a day again replaces its files. A day without rows has none.
@@ -153,14 +153,14 @@ def parquet_archive(context: dg.AssetExecutionContext, stp: StpApi) -> dg.Materi
     days = context.partition_key_range
     with stp.client() as client:
         files = client.archive(days.start, days.end)
-    rows: Counter[str] = Counter()
-    for file in files:
-        rows[file["dataset"]] += file["rows"]
-    context.log.info(f"{days.start} to {days.end}: {len(files)} files, {rows.total()} rows")
-    return dg.MaterializeResult(
-        metadata={
-            "rows": rows.total(),
-            "rows_by_dataset": dict(rows),
-            "files": [file["file"] for file in files],
-        }
-    )
+    for day in context.partition_keys:
+        written = [file for file in files if file["day"] == day]
+        context.add_asset_metadata(
+            {
+                "rows": sum(file["rows"] for file in written),
+                "rows_by_dataset": {file["dataset"]: file["rows"] for file in written},
+                "files": [file["file"] for file in written],
+            },
+            partition_key=day,
+        )
+    context.log.info(f"{days.start} to {days.end}: {len(files)} files")
