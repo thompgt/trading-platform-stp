@@ -7,7 +7,7 @@
 import 'dotenv/config'
 import { parseArgs } from 'node:util'
 import { createPostgres } from '../db/postgres.js'
-import { exportParquet } from './parquet.js'
+import { archiveDir, exportParquet } from './parquet.js'
 
 const utcDay = (offset = 0) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10)
 
@@ -21,7 +21,7 @@ try {
   const to = values.to ?? utcDay()
   const files = await exportParquet({
     pg,
-    dir: values.dir ?? process.env.ARCHIVE_DIR ?? './data/archive',
+    dir: values.dir ?? archiveDir(),
     from: values.from ?? (values.to ? to : utcDay(-1)),
     to,
   })

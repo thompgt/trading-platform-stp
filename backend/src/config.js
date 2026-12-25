@@ -144,7 +144,7 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
     pgPoolMax: readInt(env, 'PG_POOL_MAX', 10, { min: 1, max: 100 }, problems),
     // Where committed outbox events are published. 'memory' keeps them inside this process,
     // which is all a single instance needs; 'kafka' publishes to the broker in KAFKA_BROKERS
-    // (Redpanda in docker-compose.yml) so other instances and consumers see them too.
+    // (Kafka in docker-compose.yml) so other instances and consumers see them too.
     // Paper capital posted to the ledger of each new account, in whole dollars. Changing it
     // later leaves existing accounts alone; there is no real money anywhere.
     paperStartingCashCents:

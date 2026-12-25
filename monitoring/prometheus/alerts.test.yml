@@ -1,0 +1,66 @@
+# Unit tests for the rules whose expression is easy to get wrong. From monitoring/:
+#   docker compose run --rm --no-deps -v ./prometheus:/rules --entrypoint promtool prometheus test rules /rules/alerts.test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  # The counter first appears when spans are first lost, already above zero.
+  - name: TraceExportFailing fires on the first loss and clears ten minutes after it
+    interval: 15s
+    input_series:
+      - series: 'otelcol_exporter_send_failed_spans{job="otel-collector"}'
+        values: '_x8 17x80'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: TraceExportFailing
+      - eval_time: 3m
+        alertname: TraceExportFailing
+        exp_alerts: &firing
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: 'The collector is dropping traces'
+              description: >-
+                The backend is sending traces and the collector is receiving them, but Tempo is not
+                accepting them. Orders are unaffected; their traces are being lost.
+              runbook: 'docs/runbook.md#traceexportfailing'
+      - eval_time: 15m
+        alertname: TraceExportFailing
+
+  - name: TraceExportFailing fires again on a later loss
+    interval: 15s
+    input_series:
+      - series: 'otelcol_exporter_send_failed_spans{job="otel-collector"}'
+        values: '17x80 20x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: TraceExportFailing
+      - eval_time: 21m
+        alertname: TraceExportFailing
+        exp_alerts: *firing
+
+  # Fires for each component on its own, and never for the backend, which has BackendDown.
+  - name: MonitoringTargetDown
+    interval: 15s
+    input_series:
+      - series: 'up{job="tempo"}'
+        values: '0x40'
+      - series: 'up{job="alertmanager"}'
+        values: '1x40'
+      - series: 'up{job="stp-backend"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: MonitoringTargetDown
+      - eval_time: 6m
+        alertname: MonitoringTargetDown
+        exp_alerts:
+          - exp_labels: { severity: warning, job: tempo }
+            exp_annotations:
+              summary: 'Monitoring component tempo is down'
+              description: >-
+                Prometheus cannot reach tempo. The platform itself is not affected, but
+                traces are being lost (otel-collector, tempo) or alerts are not being grouped and
+                delivered (alertmanager).
+              runbook: 'docs/runbook.md#monitoringtargetdown'

@@ -268,6 +268,19 @@ export const createInstrumentBody = z.discriminatedUnion(
 
 export const listInstrumentsQuery = z.object({ assetClass: z.enum(ASSET_CLASSES).optional(), underlying: upperSymbol.optional() })
 
+// --- /api/ops/archive -----------------------------------------------------------------
+
+/** Longest range one archive request may cover, so it finishes while the caller waits. */
+export const MAX_ARCHIVE_DAYS = 31
+
+/** UTC days, both included. Strict: a caller cannot choose where the files go. */
+export const archiveBody = z
+  .strictObject({ from: calendarDate, to: calendarDate })
+  .refine(({ from, to }) => from <= to, { message: 'from is after to', path: ['from'] })
+  .refine(({ from, to }) => (Date.parse(to) - Date.parse(from)) / 86_400_000 < MAX_ARCHIVE_DAYS, {
+    message: `the range may cover at most ${MAX_ARCHIVE_DAYS} days`, path: ['to'],
+  })
+
 // --- /api/ai --------------------------------------------------------------------------
 
 export const aiInteractionsQuery = z.object({

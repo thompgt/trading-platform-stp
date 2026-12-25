@@ -1,0 +1,37 @@
+# Trace storage: one process, blocks on a local volume. Only the collector writes to it and only
+# Grafana reads from it, both over the Compose network, so no port is published.
+
+server:
+  http_listen_port: 3200
+  # Idle polling still logs "no jobs found" as an error now and then; that is normal.
+  log_level: warn
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 0.0.0.0:4318
+
+query_frontend:
+  # A search leaves out the newest traces, by default those of the last 30 seconds, in case a
+  # large cluster has not caught up with them. One process has, and someone who just placed an
+  # order wants to see it.
+  query_end_cutoff: 5s
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+backend_worker:
+  compaction:
+    # A trace is for looking into something recent; the orders themselves are in Postgres.
+    block_retention: 72h
+
+# On by default, and would report to Grafana Labs.
+usage_report:
+  reporting_enabled: false

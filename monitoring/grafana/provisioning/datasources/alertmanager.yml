@@ -1,0 +1,14 @@
+# Shows the alerts Prometheus fires, with their grouping and silences, under Alerting in Grafana.
+apiVersion: 1
+
+datasources:
+  - name: Alertmanager
+    uid: stp-alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    editable: false
+    jsonData:
+      implementation: prometheus
+      # Grafana's own alerting has no rules here, so it has nothing to send.
+      handleGrafanaManagedAlerts: false

@@ -1,10 +1,14 @@
-# Local monitoring stack for the STP backend: Prometheus scrapes the backend's /metrics
-# endpoint, Grafana renders it. Both are provisioned from files in this directory, so
-# `docker compose up -d` gives a working dashboard with no clicking through setup wizards.
+# Local monitoring stack for the STP backend. Prometheus scrapes the backend's /metrics endpoint
+# and hands firing alerts to Alertmanager; the OpenTelemetry Collector takes the backend's traces
+# and stores them in Tempo; Grafana shows all of it. Everything is provisioned from files in this
+# directory, so `docker compose up -d` gives a working dashboard with no setup wizards.
 #
 #   cd monitoring && docker compose up -d
-#   Grafana:    http://localhost:3001  (admin / admin)
-#   Prometheus: http://localhost:9090
+#   Grafana:      http://localhost:3001  (admin / admin)
+#   Prometheus:   http://localhost:9090
+#   Alertmanager: http://localhost:9094  (ALERTMANAGER_PORT to move it)
+#   Traces:       set OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 for the backend
+#                 (OTLP_HTTP_PORT to move it)
 #
 # The backend itself runs on the host, not in Compose — this stack only observes it.
 
@@ -25,10 +29,59 @@ services:
       - '--storage.tsdb.retention.time=15d'
       # Needed for the runtime-reload used when changing the scrape target's port.
       - '--web.enable-lifecycle'
+      # The address links in alerts point back to; the default is the container's own hostname.
+      - '--web.external-url=http://localhost:9090'
     extra_hosts:
       # Lets the container reach a backend running on the host. Docker Desktop provides
       # host.docker.internal already; this keeps the same config working on Linux.
       - 'host.docker.internal:host-gateway'
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    container_name: stp-alertmanager
+    restart: unless-stopped
+    ports:
+      # 9094 on the host: 9093 is a popular port on a machine with several stacks.
+      - '127.0.0.1:${ALERTMANAGER_PORT:-9094}:9093'
+    volumes:
+      # The directory, not the file: webhook_url appears in it only if someone opts in.
+      - ./alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    entrypoint: ['/bin/sh', '-c']
+    # Alerts are delivered to a webhook only when alertmanager/webhook_url exists; the config
+    # file cannot express that condition itself. See alertmanager/alertmanager.yml.
+    command:
+      - |
+        config=/etc/alertmanager/alertmanager.yml
+        if [ -s /etc/alertmanager/webhook_url ]; then
+          sed 's/^  receiver: ui-only/  receiver: webhook/' "$$config" > /tmp/alertmanager.yml
+          config=/tmp/alertmanager.yml
+        fi
+        exec /bin/alertmanager --config.file="$$config" --storage.path=/alertmanager \
+          --web.external-url=http://localhost:${ALERTMANAGER_PORT:-9094} \
+          --cluster.listen-address=
+
+  tempo:
+    image: grafana/tempo:3.1.2
+    container_name: stp-tempo
+    restart: unless-stopped
+    command: ['-target=all', '-config.file=/etc/tempo.yaml']
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo-data:/var/tempo
+
+  otel-collector:
+    image: otel/opentelemetry-collector:0.167.0
+    container_name: stp-otel-collector
+    restart: unless-stopped
+    # Above memory_limiter's limit in config.yaml, so the collector sheds load before this kills it.
+    mem_limit: 256m
+    ports:
+      - '127.0.0.1:${OTLP_HTTP_PORT:-4318}:4318'
+    volumes:
+      - ./otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+    depends_on:
+      - tempo
 
   grafana:
     image: grafana/grafana:11.5.1
@@ -57,6 +110,8 @@ services:
       GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: 'false'
       GF_NEWS_NEWS_FEED_ENABLED: 'false'
       GF_PLUGINS_PLUGIN_ADMIN_ENABLED: 'false'
+      # Without this Grafana downloads its default apps from grafana.com on every fresh volume.
+      GF_PLUGINS_PREINSTALL_DISABLED: 'true'
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
@@ -64,4 +119,6 @@ services:
 
 volumes:
   prometheus-data:
+  alertmanager-data:
+  tempo-data:
   grafana-data:

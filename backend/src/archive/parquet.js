@@ -1,9 +1,14 @@
+import { randomUUID } from 'node:crypto'
 import { mkdir, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { openDatabase } from '../db/duckdb.js'
+import { httpError } from '../middleware/errors.js'
 
 const FETCH_ROWS = 1000
 const INSERT_ROWS = 500
+
+/** Where the archive lives, for the CLI and the API alike. */
+export const archiveDir = (env = process.env) => env.ARCHIVE_DIR || './data/archive'
 
 /** A timestamptz column as UTC text, which DuckDB reads into a plain TIMESTAMP without loss. */
 const utc = (column) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')`
@@ -90,6 +95,9 @@ export function daysBetween(from, to) {
  * repeat. Files are written beside their final name and renamed, so a reader never sees half of
  * one. Days with no rows write nothing.
  *
+ * Each file is read and replaced under its own Postgres lock, so of two exports of the same day,
+ * in this process or another, the older rows can never land last. The second one fails with a 409.
+ *
  * @returns {Promise<Array<{ dataset: string, day: string, rows: number, file: string }>>}
  */
 export async function exportParquet({ pg, dir, from, to }) {
@@ -102,19 +110,18 @@ export async function exportParquet({ pg, dir, from, to }) {
       const columns = spec.columns.map(([name, type]) => `${name} ${type}`).join(', ')
       for (const day of days) {
         await duck.run(`CREATE OR REPLACE TABLE export (${columns})`)
-        const rows = await copyDay(pg, duck, spec, day)
-        if (rows === 0) continue
         const folder = path.join(dir, dataset, `dt=${day}`)
         const file = path.join(folder, 'data.parquet')
-        const partial = `${file}.${process.pid}.tmp`
-        await mkdir(folder, { recursive: true })
-        try {
-          await duck.run(`COPY export TO '${partial.replaceAll("'", "''")}' (FORMAT parquet, COMPRESSION zstd)`)
-          await rename(partial, file)
-        } finally {
-          await rm(partial, { force: true })
-        }
-        written.push({ dataset, day, rows, file })
+        const rows = await pg.transaction(async (tx) => {
+          await tx.query('SET TRANSACTION READ ONLY')
+          const { locked } = await tx.one('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS locked', [`archive:${dataset}:${day}`])
+          if (!locked) throw httpError(409, `Another export is writing ${dataset} for ${day}`, { kind: 'already_running' })
+          const copied = await copyDay(tx, duck, spec, day)
+          // Before the commit, which is what releases the lock.
+          if (copied > 0) await replaceFile(duck, folder, file)
+          return copied
+        })
+        if (rows > 0) written.push({ dataset, day, rows, file })
       }
     }
   } finally {
@@ -123,33 +130,41 @@ export async function exportParquet({ pg, dir, from, to }) {
   return written
 }
 
+async function replaceFile(duck, folder, file) {
+  const partial = `${file}.${randomUUID()}.tmp`
+  await mkdir(folder, { recursive: true })
+  try {
+    await duck.run(`COPY export TO '${partial.replaceAll("'", "''")}' (FORMAT parquet, COMPRESSION zstd)`)
+    await rename(partial, file)
+  } finally {
+    await rm(partial, { force: true })
+  }
+}
+
 /** Stream one day's rows from Postgres into DuckDB through a cursor, a page at a time. */
-function copyDay(pg, duck, spec, day) {
-  return pg.transaction(async (tx) => {
-    await tx.query('SET TRANSACTION READ ONLY')
-    // `day` was checked by daysBetween; DECLARE takes no bound parameters.
-    await tx.query(
-      `DECLARE export_rows CURSOR FOR
-         SELECT ${spec.columns.map(([name, , sql]) => `(${sql})::text AS ${name}`).join(', ')}
-           FROM ${spec.from}
-          WHERE ${spec.day} >= '${day}T00:00:00Z'::timestamptz
-            AND ${spec.day} < '${day}T00:00:00Z'::timestamptz + interval '24 hours'
-          ORDER BY ${spec.order}`,
-    )
-    const names = spec.columns.map(([name]) => name)
-    const tuple = `(${names.map(() => '?').join(', ')})`
-    let total = 0
-    for (;;) {
-      const page = await tx.query(`FETCH ${FETCH_ROWS} FROM export_rows`)
-      if (page.length === 0) return total
-      for (let i = 0; i < page.length; i += INSERT_ROWS) {
-        const chunk = page.slice(i, i + INSERT_ROWS)
-        await duck.run(
-          `INSERT INTO export VALUES ${chunk.map(() => tuple).join(', ')}`,
-          ...chunk.flatMap((row) => names.map((name) => row[name])),
-        )
-      }
-      total += page.length
+async function copyDay(tx, duck, spec, day) {
+  // `day` was checked by daysBetween; DECLARE takes no bound parameters.
+  await tx.query(
+    `DECLARE export_rows CURSOR FOR
+       SELECT ${spec.columns.map(([name, , sql]) => `(${sql})::text AS ${name}`).join(', ')}
+         FROM ${spec.from}
+        WHERE ${spec.day} >= '${day}T00:00:00Z'::timestamptz
+          AND ${spec.day} < '${day}T00:00:00Z'::timestamptz + interval '24 hours'
+        ORDER BY ${spec.order}`,
+  )
+  const names = spec.columns.map(([name]) => name)
+  const tuple = `(${names.map(() => '?').join(', ')})`
+  let total = 0
+  for (;;) {
+    const page = await tx.query(`FETCH ${FETCH_ROWS} FROM export_rows`)
+    if (page.length === 0) return total
+    for (let i = 0; i < page.length; i += INSERT_ROWS) {
+      const chunk = page.slice(i, i + INSERT_ROWS)
+      await duck.run(
+        `INSERT INTO export VALUES ${chunk.map(() => tuple).join(', ')}`,
+        ...chunk.flatMap((row) => names.map((name) => row[name])),
+      )
     }
-  })
+    total += page.length
+  }
 }

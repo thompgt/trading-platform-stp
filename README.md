@@ -18,6 +18,8 @@ Prometheus and Grafana. No real orders are ever sent.
 ![Grafana](https://img.shields.io/badge/Grafana-F46800?style=for-the-badge&logo=grafana&logoColor=white)
 ![Kafka](https://img.shields.io/badge/Kafka-231F20?style=for-the-badge&logo=apachekafka&logoColor=white)
 ![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-425CC7?style=for-the-badge&logo=opentelemetry&logoColor=white)
+![Dagster](https://img.shields.io/badge/Dagster-4F43DD?style=for-the-badge&logo=dagster&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white)
 
 [![CI](https://github.com/thompgt/trading-platform-stp/actions/workflows/ci.yml/badge.svg)](https://github.com/thompgt/trading-platform-stp/actions/workflows/ci.yml)
 
@@ -73,7 +75,7 @@ README describes what is actually built and running.
   margin for futures, forwards, CFDs and written options
 
 **Event-driven architecture**
-- **Transactional outbox** relayed to an in-process bus or **Kafka** (`backend/src/events/`): an
+- **Transactional outbox** relayed to an in-process bus or **Apache Kafka 4** (`backend/src/events/`): an
   order and its event commit together, so neither can exist without the other
 - Order events trigger execution and fills trigger settlement (`backend/src/pipeline/`). Events are
   only wake-ups: a sweep of Postgres picks up anything a crash or a lost message left behind
@@ -113,6 +115,8 @@ README describes what is actually built and running.
 - Third-party market data ingestion from **Yahoo Finance** (`yahoo-finance2`), daily through
   5-minute intraday bars, with BigInt→Number normalization at the boundary
 - **Parquet** archive of order events, executions and journal lines, partitioned by day
+- **Dagster** pipelines (Python 3.12) for refreshing daily bars, checking their quality and writing
+  the archive; schedules are implemented and off by default ([details](#pipelines-dagster))
 
 **Quantitative / analytics**
 - Indicator library written from scratch — SMA, EMA (with seeding), RSI, MACD, Bollinger
@@ -154,12 +158,13 @@ README describes what is actually built and running.
   timing, Postgres query timing and pool saturation (a slow query and an exhausted pool look
   identical from the API and have opposite fixes), upstream fetch latency by outcome, per-agent
   LLM latency and outcomes, plus live trading gauges (equity, P&L, drawdown, exposure, Sharpe)
-- **Prometheus + Grafana in Docker Compose**, fully file-provisioned (datasource and dashboard
-  live in git, exist on first boot)
+- **Prometheus, Grafana, Tempo, Alertmanager and an OpenTelemetry Collector in Docker Compose**, fully
+  file-provisioned (data sources, dashboards and alert rules live in git, exist on first boot)
 
 **Testing**
 - **Vitest** on both sides; Groq is mocked so the LLM paths are testable without an API key, and
   recorded model answers are re-graded on every run ([AI evals](#ai-evals)); **Testing Library** + jsdom for components and pages
+- **pytest** for the Dagster pipelines, against a real local HTTP server standing in for the backend
 
 ---
 
@@ -218,13 +223,19 @@ flowchart TB
     TA --> Duck
     Yahoo -->|fetch once| Duck
     Routes -->|orders · breaks · runs| PG
-    PG -->|outbox| Bus["Event bus<br/><i>memory or Kafka</i>"]
+    PG -->|outbox| Bus["Event bus<br/><i>memory or Apache Kafka</i>"]
     Bus -->|wakes| Pipe["STP pipeline<br/><i>fill · allocate · settle</i>"]
     Pipe --> PG
     GenAI -.->|proposals &amp; drafts,<br/>never auto-executed| Routes
+    Dag["Dagster<br/><i>bars · quality · archive<br/>schedules off by default</i>"] -->|HTTP JSON| Routes
+    PG -->|daily export| Pq[("Parquet archive")]
     Routes --> Metrics
     Metrics --> Prom
     Prom --> Graf
+    Prom --> Alerts["Alertmanager"]
+    Routes -.->|OpenTelemetry traces| Otel["Collector → Tempo"]
+    Pipe -.-> Otel
+    Otel --> Graf
     LivePages -->|System Health page| Metrics
 ```
 
@@ -404,13 +415,15 @@ trading-platform-stp/
 │     └─ data/mockData.js         placeholder data for pages ahead of their backend agents
 │
 ├─ monitoring/                    observes the backend; backend itself runs on the host
-│  ├─ docker-compose.yml          Prometheus v3.1.0 (:9090) + Grafana 11.5.1 (:3001)
+│  ├─ docker-compose.yml          Prometheus (:9090), Grafana (:3001), Alertmanager (:9094), OpenTelemetry Collector (:4318), Tempo
 │  ├─ prometheus/prometheus.yml   5s scrape of host.docker.internal:4000/metrics
 │  └─ grafana/
 │     ├─ provisioning/            datasource + dashboard providers (no setup wizard)
 │     └─ dashboards/stp-platform.json
 │
-├─ .github/workflows/ci.yml       lint and unit tests for both packages, on pull requests
+├─ pipelines/                     Dagster project (Python): bars, quality, archive; schedules off
+│
+├─ .github/workflows/ci.yml       lint and unit tests for all three, on pull requests
 ├─ docs/screenshots/              UI and Grafana screenshots used below
 └─ workplan.md                    full design doc: agent roster, lifecycle, AWS, roadmap
 ```
@@ -607,6 +620,11 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `BENCHMARK_SYMBOL` | backend env | `SPY` | What portfolio returns are compared with |
 | `EVENT_BUS` | backend env | `memory` | Where committed outbox events are published: `memory` (this process) or `kafka` |
 | `KAFKA_BROKERS` | backend env | — | Comma-separated `host:port` list; required when `EVENT_BUS=kafka` |
+| `KAFKA_PORT` | shell (compose) | `19092` | Port on this machine of the compose Kafka broker |
+| `TEST_KAFKA_BROKERS` | shell | — | Broker for the opt-in Kafka bus test; skipped when unset |
+| `STP_API_KEY` | `pipelines/.env` | — | The backend's `API_KEY`; required by the Dagster project |
+| `STP_API_URL` | `pipelines/.env` | port 4000 on this machine | Backend the Dagster project calls |
+| `DAGSTER_PORT` | `pipelines/.env` | `3005` | Port of the Dagster UI |
 | `TEST_DATABASE_URL` | shell | — | Postgres the `npm run test:db` suites may create throwaway databases on |
 | `VITE_API_BASE_URL` | `frontend/.env` | `http://localhost:4000/api` | API base the SPA calls |
 | `VITE_API_KEY` | `frontend/.env` | — | Must match the backend's `API_KEY` |
@@ -632,8 +650,9 @@ development mode.
 `npm run archive` (in `backend/`) exports the append-only tables from Postgres to Parquet: order
 events, executions and journal lines, one file per dataset per UTC day. It covers yesterday and
 today unless given `-- --from 2026-12-01 --to 2026-12-24`, and re-running a day replaces its
-file. Schedule it with cron or Task Scheduler if you want it daily. Money stays in integer cents,
-so totals match the ledger exactly:
+file. `POST /api/ops/archive` with `{"from": "2026-12-01", "to": "2026-12-24"}` does the same through
+the API, up to 31 days at a time, which is how the [Dagster project](#pipelines-dagster) runs it.
+Money stays in integer cents, so totals match the ledger exactly:
 
 ```sql
 -- in DuckDB, from backend/
@@ -650,9 +669,10 @@ described. Import the URL into Postman, Insomnia, Bruno or any OpenAPI viewer or
 
 ### Tracing
 
-With `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`, the backend sends OpenTelemetry traces to
-any OTLP collector there, such as [Jaeger](https://www.jaegertracing.io/download/), which is free
-and runs as a single binary (UI on port 16686). One trace follows an order from the request through
+With `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`, the backend sends OpenTelemetry traces to the
+collector in the [monitoring stack](#monitoring-stack-docker), which stores them in Tempo for three
+days. Grafana lists recent orders, and a trace ID opens that order's path. Any other OTLP collector
+works too. For the backend in Docker, use `http://host.docker.internal:4318`. One trace follows an order from the request through
 risk, every fill and settlement, with its SQL statements: the trace context travels in the outbox
 event, so the link survives the event bus. Work
 picked up by the recovery sweep instead of an event is not traced.
@@ -839,7 +859,7 @@ compose network, and Docker Desktop still lets a container reach a host port bou
 (which is how Prometheus scrapes it). On Linux, a container cannot reach a `127.0.0.1`-bound
 host port through `host-gateway`: run the backend with `npm run dev` to monitor it there.
 
-Three services: `postgres`, `backend`, `frontend`. The backend `depends_on` Postgres with
+Four services: `postgres`, `kafka`, `backend`, `frontend`. The backend `depends_on` Postgres and Kafka with
 `condition: service_healthy` rather than `service_started`, because it migrates on boot and so
 needs a database that *accepts connections*, not merely a container that exists — and the
 healthcheck is `pg_isready -U … -d …` rather than bare `pg_isready`, which returns true while
@@ -847,6 +867,13 @@ the server is still doing its initdb restart, exactly when a dependent container
 and fail. Postgres keeps its data on the `postgres-data` named volume and publishes
 `POSTGRES_PORT` (5432) for `psql`; nothing in the stack needs that port, since the backend
 reaches it over the compose network by service name.
+
+`kafka` is Apache Kafka 4.3 as a single KRaft node, so there is no ZooKeeper. It keeps its log on the
+`kafka-data` volume and publishes `KAFKA_PORT` (19092) for tools, or for a backend run with
+`npm run dev`. Topic auto-creation is off: the backend creates its topics at boot, so a misspelled
+name fails instead of becoming a new topic. One broker means one copy of each event. If you ran the
+earlier Redpanda version, add `--remove-orphans` once to remove its container; its old events are not
+carried over.
 
 Both images are multi-stage. The backend build stage still installs python3/make/g++, which
 only the previous DuckDB driver needed. The runtime stage ships none of them; it runs as the unprivileged `node` user, keeps the DuckDB file on a named
@@ -871,7 +898,10 @@ docker compose up -d
 |---|---|
 | Grafana | http://localhost:3001 — `admin` / `admin`, anonymous viewing enabled |
 | Dashboard | http://localhost:3001/d/stp-platform/stp-trading-platform |
+| Order trace | opened from "Recent orders, traced" on the dashboard |
 | Prometheus | http://localhost:9090 |
+| Alertmanager | http://localhost:9094 (`ALERTMANAGER_PORT` to move it) |
+| Trace intake | http://localhost:4318, OTLP/HTTP (`OTLP_HTTP_PORT` to move it) |
 
 The datasource and dashboard are provisioned from files
 (`monitoring/grafana/provisioning/`, `monitoring/grafana/dashboards/`), so the dashboard lives
@@ -879,10 +909,29 @@ in git and exists on first boot — no setup wizard, and edits to the JSON are p
 restarting the container. The stack only *observes* the backend; the backend runs on the host,
 which is why Prometheus scrapes `host.docker.internal:4000` rather than a Compose service name.
 
+Prometheus evaluates the rules in `monitoring/prometheus/alerts.yml` and Alertmanager groups what
+fires. Alerts show in Grafana and Alertmanager and are sent nowhere by default. To send them to a
+webhook, put its URL in `monitoring/alertmanager/webhook_url` (gitignored) and run
+`docker compose restart alertmanager`. Each alert has a section in the [runbook](docs/runbook.md).
+
 Anonymous access and the default `admin`/`admin` credentials are deliberate for a local sandbox
-and should not be carried into a real deployment (see `workplan.md` §9). Both ports are bound to
-`127.0.0.1`, and Grafana's outbound calls (usage reporting, update checks, news feed) are turned
+and should not be carried into a real deployment (see `workplan.md` §9). All ports are bound to
+`127.0.0.1`, and Grafana's outbound calls (usage reporting, update checks, news feed, default plugin downloads) are turned
 off, so the monitoring stack makes no requests to the internet once its images are pulled.
+
+### Pipelines (Dagster)
+
+`pipelines/` is a separate Dagster project that calls the backend's API to refresh daily bars, check
+their quality and archive each day to Parquet. Copy `pipelines/.env.example` to `pipelines/.env`, set
+`STP_API_KEY` to the backend's `API_KEY`, then:
+
+```bash
+cd pipelines
+docker compose up -d --build     # UI: http://localhost:3005
+```
+
+Both schedules (weekdays, 20:30 New York) are **off** until you switch them on under **Automation**.
+The daily close stays in the backend. More in [pipelines/README.md](pipelines/README.md).
 
 ### Tests
 
@@ -892,6 +941,7 @@ cd frontend && npm run test      # run once
 cd frontend && npm run test:watch
 cd backend  && npm run lint      # oxlint
 cd frontend && npm run lint
+cd pipelines && uv run ruff check && uv run pytest
 ```
 
 The SQL in the order domain can only be checked against a real database, so those suites live
@@ -904,10 +954,18 @@ docker run -d --name stp-pg-test -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=te
 cd backend && TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres npm run test:db
 ```
 
+The Kafka bus has a test against a real broker, skipped unless `TEST_KAFKA_BROKERS` is set. It uses
+its own topics and deletes them afterwards:
+
+```bash
+cd backend && TEST_KAFKA_BROKERS=localhost:19092 npx vitest run test/events/kafkaEventBus.broker.test.js
+```
+
 ### CI
 
-`.github/workflows/ci.yml` runs on every pull request, in two parallel jobs on Node
-22, **backend** and **frontend**, each only lint (oxlint) and unit tests. The backend suites need no
+`.github/workflows/ci.yml` runs on every pull request, in three parallel jobs.
+**Backend** and **frontend** run lint (oxlint) and unit tests on Node 22; **pipelines** runs ruff and
+pytest on Python 3.12. The backend suites need no
 `GROQ_API_KEY` and no network — Groq is mocked and DuckDB runs in-memory — so a test that
 reaches for a real key or a real upstream fails the build rather than passing quietly. That is
 enforced, not just intended: both suites load a setup file
@@ -959,8 +1017,9 @@ schema retries, risk/compliance counts, and a live table of replay sessions.
 
 ### Grafana — the same metrics over time
 
-One provisioned dashboard, four rows: **paper trading performance** (cumulative P&L, drawdown
-from peak, session equity, exposure and trade count, risk alerts); **service health** (request
+The main dashboard has five rows: **paper trading performance** (cumulative P&L, drawdown
+from peak, session equity, exposure and trade count, risk alerts); **alerts & order traces** (added
+since this picture was taken); **service health** (request
 rate by route, latency quantiles, memory, CPU, event-loop lag, DuckDB query time, per-agent Groq
 latency and outcomes including schema retries); **replay engine** (replay latency by strategy
 kind, active sessions and action rates, per-symbol return against Sharpe); and **market data,
@@ -968,6 +1027,17 @@ signals & load** (bars ingested, Yahoo fetch latency by outcome, signals by dire
 requests). Stepping a replay in the UI moves the P&L panels live.
 
 ![Grafana dashboard](./docs/screenshots/grafana.png)
+
+### Order trace — one order from request to settlement
+
+Opened from "Recent orders, traced" on the dashboard: 168 steps, from the API call through the event
+bus, five fills and their settlement.
+
+![Order trace](./docs/screenshots/order-trace.png)
+
+### Dagster — schedules, off by default
+
+![Dagster schedules](./docs/screenshots/dagster-schedules.png)
 
 ### Technical Analytics — deterministic indicators and signals
 

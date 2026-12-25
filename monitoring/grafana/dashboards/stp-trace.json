@@ -1,0 +1,26 @@
+{
+  "uid": "stp-trace",
+  "title": "STP Order Trace",
+  "description": "One order from request to settlement. Opened from the traced orders on the STP Trading Platform dashboard, because anonymous viewers have no access to Grafana's Explore page. Provisioned from monitoring/grafana/dashboards/stp-trace.json.",
+  "tags": ["stp", "trading", "backend"],
+  "timezone": "browser",
+  "editable": true,
+  "schemaVersion": 39,
+  "version": 1,
+  "time": { "from": "now-30m", "to": "now" },
+  "links": [
+    { "type": "link", "title": "Back to the platform dashboard", "url": "/d/stp-platform", "icon": "dashboard", "keepTime": true }
+  ],
+  "templating": {
+    "list": [{ "name": "traceId", "label": "Trace ID", "type": "textbox", "query": "", "current": { "text": "", "value": "" } }]
+  },
+  "panels": [
+    {
+      "type": "traces",
+      "title": "Order trace",
+      "gridPos": { "h": 20, "w": 24, "x": 0, "y": 0 },
+      "datasource": { "type": "tempo", "uid": "stp-tempo" },
+      "targets": [{ "refId": "A", "queryType": "traceql", "query": "${traceId}" }]
+    }
+  ]
+}

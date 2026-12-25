@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+# Everything Dagster writes; only its settings are ours.
+dagster_home/*
+!dagster_home/dagster.yaml

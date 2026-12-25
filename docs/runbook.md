@@ -8,6 +8,15 @@ questions in the same order, because that is the order the person paged actually
 The rule for this file: if an alert fires and the responder still has to think from first
 principles, the section is wrong and should be rewritten after the incident.
 
+Firing alerts are listed in three places: the "Firing alerts" panel of the Grafana dashboard
+(http://localhost:3001/d/stp-platform), Alertmanager (http://localhost:9094), where they can be
+silenced, and Prometheus (http://localhost:9090/alerts), which also shows the rules that are close
+to firing. None of them is sent anywhere unless `monitoring/alertmanager/webhook_url` exists; the
+comment at the top of `monitoring/alertmanager/alertmanager.yml` says how.
+
+While BackendDown fires, Alertmanager holds back HighErrorRate, SlowRequests and LlmFailureRate:
+they look back over several minutes, so they can go on firing for requests from before it died.
+
 > This is a single-instance, simulated platform. Where a step below would be "fail over to
 > the other region" in a real deployment, it says so plainly rather than pretending.
 
@@ -218,11 +227,11 @@ is ahead of every consumer, including the live blotter.
 docker exec stp-postgres psql -U stp -d stp -c \
   "SELECT status, count(*), min(created_at) FROM outbox_events GROUP BY status"
 docker logs stp-backend --since 15m | jq 'select(.msg == "outbox event not published")'
-docker exec stp-redpanda rpk cluster health
+docker exec stp-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe
 ```
 
 **Do.**
-1. If Redpanda is unhealthy or stopped, bring it back (`docker compose up -d redpanda`). The
+1. If Kafka is unhealthy or stopped, bring it back (`docker compose up -d kafka`). The
    relay retries on its own; the backlog drains without a restart.
 2. If the broker is healthy but nothing publishes, check the backend log for
    `outbox relay sweep failed` — a database error stops the sweep, not just one row.
@@ -267,3 +276,52 @@ SELECT id, symbol, status, created_at FROM orders WHERE status IN ('WORKING', 'F
 **Do.** Fix the cause named in the error; the next sweep picks the work up by itself. Do not edit
 `settlements` or the journal by hand. A `WORKING` limit order with no error is not stuck: it is
 waiting for its price.
+
+## MonitoringTargetDown
+
+**What is happening.** Prometheus cannot reach the collector, Tempo or Alertmanager (the `job`
+label says which). Orders are not affected. What stops working:
+- `otel-collector` → new traces are lost.
+- `tempo` → traces cannot be looked up, and new ones are lost after two minutes of retries.
+- `alertmanager` → nothing is grouped or delivered. This alert then shows only in Grafana and
+  Prometheus.
+
+**Confirm.** From `monitoring/`: `docker compose ps -a` and `docker compose logs <job> --tail 50`.
+
+**Do.**
+1. Stopped: `docker compose up -d <job>`.
+2. Restarting over and over: the last log lines name the setting it rejects, usually after an
+   edit to its file under `monitoring/`.
+3. `docker inspect --format '{{.State.OOMKilled}}' stp-otel-collector` says `true`: it was given
+   more spans than `memory_limiter` could refuse in time. Raise `mem_limit` in
+   `docker-compose.yml` and `limit_mib` in `otel-collector/config.yaml` together.
+
+## TraceExportFailing
+
+**What is happening.** The collector receives traces but could not hand some of them to Tempo, and
+has given up on those. They are gone; the orders they describe are fine.
+
+**Confirm.** From `monitoring/`: `docker compose logs otel-collector --tail 50` shows the reason
+Tempo gave, or that it could not be reached.
+
+**Do.**
+1. Tempo is down: see MonitoringTargetDown. The alert clears by itself ten minutes after the last
+   loss.
+2. Tempo is up but refuses: read `docker compose logs tempo --tail 50`. A full disk is the usual
+   cause; `docker system df -v` shows the size of `tempo-data`, and `block_retention` in
+   `tempo/tempo.yaml` limits it. "no jobs found" lines there are normal.
+
+## AlertDeliveryFailing
+
+**What is happening.** Alertmanager cannot deliver to the webhook. Whoever relies on it is not
+hearing about any alert, so check the other alerts first.
+
+**Confirm.** From `monitoring/`: `docker compose logs alertmanager --tail 50` has the response or
+connection error for each attempt.
+
+**Do.**
+1. 401, 403 or 404: the URL in `alertmanager/webhook_url` is wrong or was revoked. Replace it and
+   `docker compose restart alertmanager`.
+2. Connection refused or a timeout: the receiver is down. Inside a container `localhost` is the
+   container itself; a receiver on this machine is `http://host.docker.internal:<port>`.
+3. To stop delivering, delete the file and restart Alertmanager.

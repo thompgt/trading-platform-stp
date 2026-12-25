@@ -89,15 +89,15 @@ describe('loadConfig', () => {
 
   it('keeps events in-process unless the Kafka bus is asked for', () => {
     expect(load()).toMatchObject({ eventBus: 'memory', kafkaBrokers: [] })
-    expect(load({ EVENT_BUS: 'kafka', KAFKA_BROKERS: 'redpanda:9092, localhost:19092' })).toMatchObject({
+    expect(load({ EVENT_BUS: 'kafka', KAFKA_BROKERS: 'kafka:9092, localhost:19092' })).toMatchObject({
       eventBus: 'kafka',
-      kafkaBrokers: ['redpanda:9092', 'localhost:19092'],
+      kafkaBrokers: ['kafka:9092', 'localhost:19092'],
     })
   })
 
   it('refuses a Kafka bus with no brokers, or a broker that is not host:port', () => {
     expect(() => load({ EVENT_BUS: 'rabbit' })).toThrow(/EVENT_BUS must be memory or kafka/)
     expect(() => load({ EVENT_BUS: 'kafka' })).toThrow(/KAFKA_BROKERS must list/)
-    expect(() => load({ EVENT_BUS: 'kafka', KAFKA_BROKERS: 'redpanda' })).toThrow(/must be host:port/)
+    expect(() => load({ EVENT_BUS: 'kafka', KAFKA_BROKERS: 'kafka' })).toThrow(/must be host:port/)
   })
 })
