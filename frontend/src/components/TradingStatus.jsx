@@ -53,14 +53,18 @@ export default function TradingStatus({ onChanged }) {
       )}
       {halt && (
         <div className="error-banner" role="alert">
-          All trading is stopped: {halt.reason}. Since {when(halt.haltedAt)}; {halt.cancelledOrders} open orders were cancelled.
+          All trading is stopped: {halt.reason}. Since {when(halt.haltedAt)}. Open orders cancelled: {halt.cancelledOrders}.
         </div>
       )}
       {halt && (
-        <button type="button" disabled={state.busy} onClick={() => run(resumeTrading)}>Resume trading</button>
+        <div className="inline-form">
+          <button type="button" disabled={state.busy} onClick={() => run(resumeTrading)}>Resume trading</button>
+        </div>
       )}
       {status && !halt && !asking && (
-        <button type="button" onClick={() => setAsking(true)}>Stop all trading…</button>
+        <div className="inline-form">
+          <button type="button" onClick={() => setAsking(true)}>Stop all trading…</button>
+        </div>
       )}
       {status && !halt && asking && (
         <form
