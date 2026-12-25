@@ -476,6 +476,9 @@ export default function PaperTrading() {
             />
 
             <h2 className="chart-subhead">Trades ({trades.length})</h2>
+            <p className="form-note">
+              A signal trades at the next bar&apos;s open, and pays fees and half the bid-ask spread.
+            </p>
             {trades.length === 0 ? (
               <p className="empty-state">No trades triggered yet.</p>
             ) : (
@@ -486,6 +489,7 @@ export default function PaperTrading() {
                     <th>Side</th>
                     <th>Qty</th>
                     <th>Price</th>
+                    <th>Fees</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -500,6 +504,7 @@ export default function PaperTrading() {
                         </td>
                         <td>{t.qty}</td>
                         <td>{t.price.toFixed(2)}</td>
+                        <td>{(t.fee ?? 0).toFixed(2)}</td>
                       </tr>
                     ))}
                 </tbody>
