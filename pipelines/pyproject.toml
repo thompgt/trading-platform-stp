@@ -1,0 +1,32 @@
+[project]
+name = "stp-pipelines"
+version = "0.1.0"
+description = "Dagster project that keeps the trading platform's market data fresh and its archive complete."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "dagster>=1.13,<2",
+  "dagster-webserver>=1.13,<2",
+  "httpx>=0.28",
+]
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.14"]
+
+[tool.uv]
+package = false
+
+[tool.dagster]
+module_name = "stp_pipelines.definitions"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106"]

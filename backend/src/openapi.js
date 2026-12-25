@@ -156,6 +156,13 @@ export const OPERATIONS = [
 
   ['get', '/api/ops/daily-runs', 'Operations', 'Daily closes, newest first'],
   ['post', '/api/ops/daily-runs', 'Operations', 'Run the daily close for the last finished session now', { errors: [409, 429, 503] }],
+  ['post', '/api/ops/archive', 'Operations', 'Export order events, executions and journal lines to Parquet, one file per UTC day; days without rows write none', {
+    body: requests.archiveBody, errors: [400, 409, 429, 503],
+    ok: object({
+      from: { type: 'string', format: 'date' }, to: { type: 'string', format: 'date' },
+      files: { type: 'array', items: object({ dataset: text, day: { type: 'string', format: 'date' }, rows: { type: 'integer' }, file: text }) },
+    }),
+  }],
 
   ['post', '/api/simulation/start', 'Replay', 'Start a replay session', { body: requests.startSessionBody, errors: [400, 404] }],
   ['get', '/api/simulation/{id}/state', 'Replay', 'Session state', { errors: [404] }],

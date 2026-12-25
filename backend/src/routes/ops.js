@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { Router } from 'express'
 import { z } from 'zod'
 import { diagnoseOpsBreak } from '../agents/opsAgent.js'
@@ -5,6 +6,8 @@ import { LlmValidationError, LlmTimeoutError } from '../agents/llmJson.js'
 import { validate } from '../middleware/validate.js'
 import { httpError } from '../middleware/errors.js'
 import { memoryBreakStore, postgresBreakStore } from '../stores/breakStore.js'
+import { archiveDir as defaultArchiveDir, exportParquet } from '../archive/parquet.js'
+import { archiveBody } from '../schemas/requests.js'
 import { listDailyRuns } from '../daily/dailyRun.js'
 import { settleExecution } from '../pipeline/settleExecution.js'
 
@@ -35,8 +38,9 @@ export const decideBreakBody = z.object({
  * carrying it out is still that human's job. Once done, `/breaks/:id/retry` settles the failed
  * fill again. Breaks live in Postgres, or in this process's memory when there is none.
  */
-export function opsRouter({ pg = null, scheduler = null } = {}) {
+export function opsRouter({ pg = null, scheduler = null, archiveDir = defaultArchiveDir() } = {}) {
   const router = Router()
+  let archiving = false
   const breaks = pg ? postgresBreakStore(pg) : memoryBreakStore()
 
   router.get('/breaks', async (req, res, next) => {
@@ -99,6 +103,29 @@ export function opsRouter({ pg = null, scheduler = null } = {}) {
     try {
       if (!scheduler) throw httpError(503, 'The daily close needs Postgres: set DATABASE_URL and restart the backend', { kind: 'unavailable' })
       res.json({ run: await scheduler.runNow() })
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.post('/archive', validate(archiveBody), async (req, res, next) => {
+    const { from, to } = req.body
+    try {
+      if (!pg) throw httpError(503, 'The archive needs Postgres: set DATABASE_URL and restart the backend', { kind: 'unavailable' })
+      // One at a time: each export holds a pool connection that orders also need.
+      if (archiving) throw httpError(409, 'An archive export is already running', { kind: 'already_running' })
+      archiving = true
+      try {
+        const files = await exportParquet({ pg, dir: archiveDir, from, to })
+        res.json({
+          from, to,
+          files: files.map(({ dataset, day, rows, file }) => ({
+            dataset, day, rows, file: path.relative(archiveDir, file).replaceAll('\\', '/'),
+          })),
+        })
+      } finally {
+        archiving = false
+      }
     } catch (err) {
       next(err)
     }
