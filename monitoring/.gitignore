@@ -1,0 +1,2 @@
+# Where alerts are delivered, if anywhere. Webhook URLs usually carry a token.
+alertmanager/webhook_url

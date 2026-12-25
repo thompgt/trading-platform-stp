@@ -66,7 +66,7 @@
     {
       "type": "stat",
       "title": "Requests / sec",
-      "gridPos": { "h": 4, "w": 5, "x": 8, "y": 0 },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         { "expr": "sum(rate(stp_http_requests_total[$__rate_interval]))", "refId": "A", "instant": true }
@@ -82,7 +82,7 @@
       "type": "stat",
       "title": "Error rate",
       "description": "Share of responses with a 4xx or 5xx status.",
-      "gridPos": { "h": 4, "w": 5, "x": 13, "y": 0 },
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -116,7 +116,7 @@
     {
       "type": "stat",
       "title": "p95 latency",
-      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -147,6 +147,33 @@
       }
     },
 
+    {
+      "type": "stat",
+      "title": "Alerts firing",
+      "description": "Rules in monitoring/prometheus/alerts.yml that are firing now, whether or not Alertmanager has silenced or inhibited them.",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
+      "targets": [{ "expr": "count(ALERTS{alertstate=\"firing\"}) or vector(0)", "refId": "A", "instant": true }],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "background",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
     {
       "type": "row",
       "title": "Paper trading performance",
@@ -318,15 +345,132 @@
 
     {
       "type": "row",
-      "title": "Service health",
+      "title": "Alerts & order traces",
       "gridPos": { "h": 1, "w": 24, "x": 0, "y": 20 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "Firing alerts",
+      "description": "What to do about each one is in docs/runbook.md, under the alert's name. Series is how many symbols, routes or stages it is firing for.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 21 },
+      "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
+      "targets": [
+        {
+          "expr": "min by (alertname, severity) (ALERTS_FOR_STATE * 1000 and ignoring (alertstate) ALERTS{alertstate=\"firing\"})",
+          "refId": "since",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "expr": "count by (alertname, severity) (ALERTS{alertstate=\"firing\"})",
+          "refId": "series",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        { "id": "merge", "options": {} },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true },
+            "indexByName": { "alertname": 0, "severity": 1, "Value #since": 2, "Value #series": 3 },
+            "renameByName": {
+              "alertname": "Alert",
+              "severity": "Severity",
+              "Value #since": "Since",
+              "Value #series": "Series"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "noValue": "No alerts firing" },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Severity" },
+            "properties": [
+              { "id": "custom.width", "value": 80 },
+              { "id": "custom.cellOptions", "value": { "type": "color-text" } },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "critical": { "color": "red", "index": 0 },
+                      "warning": { "color": "orange", "index": 1 }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Since" },
+            "properties": [
+              { "id": "unit", "value": "dateTimeFromNow" },
+              { "id": "custom.width", "value": 120 }
+            ]
+          },
+          { "matcher": { "id": "byName", "options": "Series" }, "properties": [{ "id": "custom.width", "value": 70 }] }
+        ]
+      },
+      "options": { "showHeader": true, "cellHeight": "sm" }
+    },
+    {
+      "type": "table",
+      "title": "Recent orders, traced",
+      "description": "Placed orders, newest first. A trace ID opens the order's path through execution and settlement. Empty unless the backend runs with OTEL_EXPORTER_OTLP_ENDPOINT set; a new order takes about ten seconds to appear.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 21 },
+      "datasource": { "type": "tempo", "uid": "stp-tempo" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceql",
+          "query": "{ resource.service.name = \"stp-backend\" && name = \"POST /api/orders\" }",
+          "limit": 20,
+          "tableType": "traces"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "noValue": "No traced orders in this time range" },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "traceID" },
+            "properties": [
+              {
+                "id": "links",
+                "value": [{ "title": "Open this order's trace", "url": "/d/stp-trace?var-traceId=${__value.raw}&${__url_time_range}" }]
+              },
+              { "id": "custom.width", "value": 170 }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Start time" },
+            "properties": [{ "id": "custom.width", "value": 160 }]
+          },
+          {
+            "matcher": { "id": "byRegexp", "options": "Service|Name" },
+            "properties": [{ "id": "custom.hidden", "value": true }]
+          }
+        ]
+      },
+      "options": { "showHeader": true, "cellHeight": "sm" }
+    },
+    {
+      "type": "row",
+      "title": "Service health",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 29 },
       "collapsed": false,
       "panels": []
     },
     {
       "type": "timeseries",
       "title": "Request rate by route",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 21 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 30 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -351,7 +495,7 @@
     {
       "type": "timeseries",
       "title": "HTTP latency quantiles",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 21 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 30 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -386,7 +530,7 @@
     {
       "type": "timeseries",
       "title": "Memory",
-      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 29 },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 38 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         { "expr": "stp_process_resident_memory_bytes{job=\"stp-backend\"}", "refId": "A", "legendFormat": "resident" },
@@ -408,7 +552,7 @@
       "type": "timeseries",
       "title": "CPU & event-loop lag",
       "description": "Event-loop lag is the number to watch: the replay engine recomputes a strategy synchronously on every step, so a rising lag means the API is starving.",
-      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 29 },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 38 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -443,7 +587,7 @@
     {
       "type": "timeseries",
       "title": "DuckDB query time (p95)",
-      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 29 },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 38 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -469,7 +613,7 @@
       "type": "timeseries",
       "title": "Gen-AI agent latency (p95)",
       "description": "Groq call latency per agent, measured across retries — the wait a user actually experiences.",
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 36 },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 45 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -495,7 +639,7 @@
       "type": "timeseries",
       "title": "Gen-AI agent outcomes",
       "description": "Cumulative agent calls by outcome, plus schema-validation retries. 'validation_failed' means the model never produced schema-valid JSON; 'error' means the API call itself failed. Separating them tells 'Groq is down' apart from 'Groq is rambling'.",
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 36 },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 45 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         { "expr": "sum by (outcome) (stp_llm_requests_total)", "refId": "A", "legendFormat": "{{outcome}}" },
@@ -530,7 +674,7 @@
     {
       "type": "row",
       "title": "Replay engine",
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 43 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 52 },
       "collapsed": false,
       "panels": []
     },
@@ -538,7 +682,7 @@
       "type": "timeseries",
       "title": "Strategy replay time (p95)",
       "description": "Every replay control action re-runs the strategy from bar zero, so this is the platform's hottest CPU path. Replay rate is on the right axis.",
-      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 44 },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 53 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -579,7 +723,7 @@
       "type": "timeseries",
       "title": "Replay activity",
       "description": "Sessions currently held in memory, with the rate of replay control actions and newly started sessions on the right axis.",
-      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 44 },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 53 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -626,7 +770,7 @@
       "type": "timeseries",
       "title": "Return & Sharpe",
       "description": "Cumulative return of each live replay session, with its annualized Sharpe ratio on the right axis.",
-      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 44 },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 53 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -666,7 +810,7 @@
     {
       "type": "row",
       "title": "Market data, signals & load",
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 51 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 60 },
       "collapsed": false,
       "panels": []
     },
@@ -674,7 +818,7 @@
       "type": "timeseries",
       "title": "Bars ingested",
       "description": "Cumulative market data bars written into DuckDB, by symbol and bar size.",
-      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 52 },
+      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 61 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -700,7 +844,7 @@
       "type": "timeseries",
       "title": "Upstream fetch latency (p95)",
       "description": "Yahoo Finance fetch latency by outcome. Cumulative fetch counts sit on the right axis, so a failing upstream still shows up when nothing is in flight.",
-      "gridPos": { "h": 7, "w": 6, "x": 6, "y": 52 },
+      "gridPos": { "h": 7, "w": 6, "x": 6, "y": 61 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -747,7 +891,7 @@
       "type": "timeseries",
       "title": "Technical signals generated",
       "description": "Cumulative technical-analytics signals by direction, across every indicator the signals endpoint evaluates.",
-      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 52 },
+      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 61 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
@@ -792,7 +936,7 @@
       "type": "timeseries",
       "title": "Requests in flight",
       "description": "HTTP requests being handled concurrently. A rising floor here against flat throughput means requests are queueing.",
-      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 52 },
+      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 61 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
         {
