@@ -194,9 +194,13 @@ groups:
 
       - alert: TraceExportFailing
         # Counted only once the collector has given up retrying, so any increase is spans lost.
-        # The second metric is spans dropped because the queue was already full.
+        # The counter does not exist before the first loss, and increase() of a series that
+        # appears with a value is 0, so a series younger than the window counts as well.
         expr: |
-          sum(increase({__name__=~"otelcol_exporter_(send|enqueue)_failed_spans"}[10m])) > 0
+          sum(
+            increase(otelcol_exporter_send_failed_spans[10m]) > 0
+              or (otelcol_exporter_send_failed_spans unless otelcol_exporter_send_failed_spans offset 10m)
+          ) > 0
         for: 0m
         labels:
           severity: warning
