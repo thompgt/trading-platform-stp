@@ -218,11 +218,11 @@ is ahead of every consumer, including the live blotter.
 docker exec stp-postgres psql -U stp -d stp -c \
   "SELECT status, count(*), min(created_at) FROM outbox_events GROUP BY status"
 docker logs stp-backend --since 15m | jq 'select(.msg == "outbox event not published")'
-docker exec stp-redpanda rpk cluster health
+docker exec stp-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe
 ```
 
 **Do.**
-1. If Redpanda is unhealthy or stopped, bring it back (`docker compose up -d redpanda`). The
+1. If Kafka is unhealthy or stopped, bring it back (`docker compose up -d kafka`). The
    relay retries on its own; the backlog drains without a restart.
 2. If the broker is healthy but nothing publishes, check the backend log for
    `outbox relay sweep failed` — a database error stops the sweep, not just one row.
