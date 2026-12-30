@@ -103,11 +103,12 @@ export async function executeOrder(
       prior.grossCents += grossCents
       await tx.query(
         `INSERT INTO executions (id, order_id, venue_exec_id, venue, quantity, price, fee_cents, regulatory_cents, bar_ts, executed_at,
-                                 quote_bid, quote_ask, quote_source)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+                                 quote_bid, quote_ask, quote_source, bar_vwap)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
         [
           fill.id, order.id, fill.venueExecId, fill.venue, fill.quantity, priceMicros, fees.totalCents, fees.regulatoryCents,
           quote.barTs, fill.executedAt, toMicros(fill.bid), toMicros(fill.ask), fill.quoteSource,
+          toMicros(quote.vwap),
         ],
       )
       filled += fill.quantity

@@ -48,6 +48,7 @@ const DEFAULT_JSON_LIMIT = '2mb'
  * @param {object|null} [options.scheduler] the daily close, so it can be started by hand
  * @param {string} [options.archiveDir] where Parquet files go; ARCHIVE_DIR by default
  * @param {Function} [options.fetchData] downloads bars, for tests
+ * @param {object|null} [options.tickStore] where an order's trading cost is read from
  * @param {object|null} [options.eventBus] event bus the live stream relays; none disables it
  */
 export function createApp(
@@ -62,6 +63,7 @@ export function createApp(
     pg = null,
     quotes = pg ? createQuotes({ db, pg }) : null,
     eventBus = null,
+    tickStore = null,
     benchmark = 'SPY',
     scheduler = null,
     archiveDir,
@@ -107,7 +109,7 @@ export function createApp(
   app.use('/api/copilot', rateLimit({ windowMs: 60_000, max: 20 }), copilotRouter({ pg }))
   app.use('/api/analytics', analyticsRouter(db))
   app.use('/api/settlement', settlementRouter({ pg }))
-  app.use('/api/orders', ordersRouter({ pg, quotes }))
+  app.use('/api/orders', ordersRouter({ pg, quotes, tickStore }))
   app.use('/api/trading', tradingRouter({ pg }))
   app.use('/api/accounts', accountsRouter({ pg, db, quotes, benchmark }))
   app.use('/api/instruments', instrumentsRouter({ pg, quotes }))

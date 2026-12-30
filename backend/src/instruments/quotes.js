@@ -10,6 +10,12 @@ const VOLATILITY_BARS = 61
 const VOLUME_BARS = 20
 const TRADING_DAYS = 252
 
+/**
+ * A bar's volume-weighted average price, estimated as is usual without the trades themselves: the
+ * mean of its high, low and close. Null without volume, when there is nothing to weight by.
+ */
+const barVwap = ({ high, low, close }, volume) => (volume > 0 ? (high + low + close) / 3 : null)
+
 /** A quote as the simulated venue needs it to work out a bid, an ask and an order's impact. */
 export const marketOf = ({ instrument, price, barTs, asOf, stats }) => ({
   symbol: instrument.symbol, assetClass: instrument.assetClass, price, barTs: barTs ?? asOf ?? null, ...stats,
@@ -24,10 +30,11 @@ export async function findInstruments(db, symbols) {
  * Prices every kind of instrument in one place: from its own bars when it has them, otherwise
  * from its underlying's.
  *
- * A quote is `{ instrument, price, asOf, volume, barTs, underlyingPrice, volatility?, greeks? }`.
+ * A quote is `{ instrument, price, asOf, volume, barTs, vwap, underlyingPrice, volatility?, greeks? }`.
  * `price` is null when there is nothing to price from, and `volume` when none is published.
  * `asOf` is the time of the bar the price comes from, the underlying's for a derived price;
- * `barTs` is the instrument's own bar, whose volume limits its fills. `stats`, when asked for, is
+ * `barTs` is the instrument's own bar, whose volume limits its fills, and `vwap` that bar's
+ * estimated average price, null without volume. `stats`, when asked for, is
  * `{ volatility, adv }`: the daily volatility and average daily volume of what it is priced from.
  *
  * @param {{ db: object|null, pg: object, now?: () => Date }} deps DuckDB for bars, Postgres for terms
@@ -35,12 +42,13 @@ export async function findInstruments(db, symbols) {
 export function createQuotes({ db, pg, now = () => new Date() }) {
   async function price(instrument, instruments) {
     const { assetClass, priceSymbol, underlying } = instrument
-    const base = { instrument, price: null, asOf: null, volume: null, barTs: null, underlyingPrice: null }
+    const base = { instrument, price: null, asOf: null, volume: null, barTs: null, vwap: null, underlyingPrice: null }
 
     if (!['OPTION', 'FORWARD', 'CFD'].includes(assetClass)) {
       const bar = await lastBar(db, priceSymbol)
       if (!bar) return base
-      return { ...base, price: bar.close, asOf: bar.ts, barTs: bar.ts, volume: NO_VOLUME.includes(assetClass) ? null : bar.volume }
+      const volume = NO_VOLUME.includes(assetClass) ? null : bar.volume
+      return { ...base, price: bar.close, asOf: bar.ts, barTs: bar.ts, volume, vwap: barVwap(bar, volume) }
     }
 
     const parent = await price(instruments.get(underlying), instruments)

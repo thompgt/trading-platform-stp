@@ -8,7 +8,7 @@ const PAGE = 1000
 
 const FILLS = `
   SELECT e.id, e.order_id, o.symbol, o.side, e.quantity, e.price, o.arrival_mid, e.executed_at,
-         e.quote_bid, e.quote_ask, e.quote_source, e.created_at::text AS created_at
+         e.quote_bid, e.quote_ask, e.quote_source, e.bar_vwap, e.created_at::text AS created_at
     FROM executions e JOIN orders o ON o.id = e.order_id`
 
 /**
@@ -96,6 +96,7 @@ export class TickWriter {
     await this.store.appendFills(rows.map((r) => ({
       executionId: r.id, orderId: r.order_id, symbol: r.symbol, side: r.side, quantity: Number(r.quantity),
       price: fromMicros(r.price), arrivalPrice: fromMicros(r.arrival_mid), ts: r.executed_at,
+      vwap: fromMicros(r.bar_vwap),
     })))
   }
 

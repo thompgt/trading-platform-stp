@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Card, Badge } from '../components/ui.jsx'
+import ExecutionCost from '../components/ExecutionCost.jsx'
 import TradingStatus from '../components/TradingStatus.jsx'
 import { get, post, ApiError } from '../api/client.js'
 import { amendOrder, cancelOrder, getLots } from '../api/backend.js'
@@ -174,6 +175,8 @@ export default function OrderBlotter() {
       {current && ['WORKING', 'PARTIALLY_FILLED'].includes(current.status) && (
         <ChangeOrder key={`${current.id}-${current.version}`} order={current} onChanged={onSubmitted} />
       )}
+
+      {current?.filledQuantity > 0 && <ExecutionCost key={current.id} orderId={current.id} filledQuantity={current.filledQuantity} />}
 
       {selected && (
         <Card title={`Lifecycle — ${selected.clientOrderId}`} subtitle="Every state change, from the order_events log">

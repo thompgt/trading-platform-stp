@@ -52,6 +52,17 @@ const schemas = {
     sequence: { type: 'integer' }, eventType: text, fromStatus: nullable('string'), toStatus: nullable('string'),
     actor: text, payload: { type: 'object' }, occurredAt: time,
   }),
+  OrderCost: {
+    ...object({
+      orderId: { type: 'string', format: 'uuid' }, symbol: text, side: { enum: ['BUY', 'SELL'] }, quantity: num, avgPrice: num,
+      arrivalPrice: nullable('number'), arrivalCostBps: nullable('number'),
+      quotedQuantity: num, avgMid: nullable('number'), midCostBps: nullable('number'),
+      vwapQuantity: num, avgVwap: nullable('number'), vwapCostBps: nullable('number'),
+      quoteSource: { type: ['string', 'null'], description: '`synthetic`: the quotes are made up from the bars' },
+    }),
+    description: 'Costs are in basis points and exclude fees; positive is worse for the order, null means nothing to measure against. '
+      + 'VWAP is estimated as (high + low + close) / 3 of the bar each fill traded on.',
+  },
   Instrument: object({
     symbol: text, name: text, assetClass: { enum: ASSET_CLASSES }, currency: text, exchange: nullable('string'), multiplier: num,
     priceSymbol: text, underlying: nullable('string'), optionRight: { enum: ['CALL', 'PUT', null] }, strike: nullable('number'),
@@ -113,6 +124,13 @@ export const OPERATIONS = [
   ['patch', '/api/orders/{id}', 'Orders', 'Amend an open order\'s quantity, limit price or both', { body: requests.amendOrderBody, ok: orderResult, errors: [400, 404, 409, 422, 503] }],
   ['post', '/api/orders/{id}/cancel', 'Orders', 'Cancel what is left of an open order', { body: requests.cancelOrderBody, ok: object({ order: ref('Order') }), errors: [400, 404, 409, 503] }],
   ['get', '/api/orders/{id}/events', 'Orders', 'Every state change of an order', { ok: object({ events: list('OrderEvent') }), errors: [400, 404, 503] }],
+  ['get', '/api/orders/{id}/cost', 'Orders', 'What an order cost to trade, against its arrival price, the midpoint at each fill and VWAP', {
+    ok: object({
+      cost: { anyOf: [ref('OrderCost'), { type: 'null' }] },
+      pending: { type: 'boolean', description: 'Some fills are not in the report yet' },
+    }),
+    errors: [400, 404, 503],
+  }],
   ['get', '/api/trading', 'Orders', 'Whether trading is stopped, and whether the US stock market is open', {
     ok: object({ halt: { anyOf: [ref('TradingHalt'), { type: 'null' }] }, marketOpen: { type: 'boolean' }, nextOpen: { type: ['string', 'null'], format: 'date-time' } }),
     errors: [503],

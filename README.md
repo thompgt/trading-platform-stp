@@ -275,8 +275,8 @@ time and is not persisted, which is why the replay side of the platform is repro
 the bar cache alone.
 
 With Postgres configured, the same file also holds `tick_quotes` and `tick_fills`
-(`backend/src/ticks/`): each fill and the quote it traded against, copied from Postgres so the cost
-of trading can be measured. They are safe to delete; the next start fills them again.
+(`backend/src/ticks/`): each fill, the quote it traded against and its bar's estimated VWAP, copied
+from Postgres so the cost of trading can be measured. They are safe to delete; the next start fills them again.
 
 **1b. Transactional persistence — Postgres** (`backend/src/db/postgres.js`,
 `backend/migrations/`)
@@ -1084,7 +1084,7 @@ strategy and copilot Groq agents, orders and the portfolio, rules-based risk eva
 triage, the indicator library and signal generation, and the full observability stack. The
 Reporting charts and the Agent Activity roster are still sample data.
 
-Planned, not built: measured execution costs, with KDB+/q as an optional tick store. See
+Planned, not built: KDB+/q as an optional tick store. See
 **[docs/kdb-roadmap.md](./docs/kdb-roadmap.md)**.
 
 - **Market data scope is deliberately keyless.** This is an educational project you run on
@@ -1101,7 +1101,7 @@ Planned, not built: measured execution costs, with KDB+/q as an optional tick st
   market, or 50% for options, and a price at most one session behind; an order that only reduces a position is not stopped by concentration) and records
   `NEW → PENDING_RISK → WORKING` or `REJECTED` in `order_events` and the outbox, in one
   transaction. Retries are idempotent (`Idempotency-Key`, or the account's `clientOrderId`).
-  `GET /api/orders`, `/api/orders/:id` and `/api/orders/:id/events` read it back, and
+  `GET /api/orders`, `/api/orders/:id`, `/api/orders/:id/events` and `/api/orders/:id/cost` read it back, and
   `GET /api/events/stream` pushes each lifecycle event as Server-Sent Events, which the Order
   Blotter page uses to update live (it reads the stream with `fetch`, so it sends the API key
   like every other call). The
@@ -1113,7 +1113,11 @@ Planned, not built: measured execution costs, with KDB+/q as an optional tick st
   that grows with the order. **The quotes are synthetic**: no free source publishes real ones, so a
   seeded model builds them around the last bar's close, wider for volatile or thinly traded symbols.
   A limit order rests until the last price reaches its limit, and never fills through it. Each fill
-  stores its quote, and each order its `arrivalPrice`, the midpoint when it was accepted. A large order fills in
+  stores its quote, and each order its `arrivalPrice`, the midpoint when it was accepted.
+  `GET /api/orders/:id/cost`, and the Order Blotter when you select a filled order, give the cost in basis
+  points against the arrival price, the midpoint at each fill, and VWAP. VWAP is an estimate, (high + low +
+  close) / 3 of the bar each fill traded on: with daily bars it mostly shows how far the close, which fills
+  are priced from, was from the day's average. A large order fills in
   parts, each limited to `FILL_PARTICIPATION_PCT` of the bar's volume. `IOC` cancels what does not
   fill at once, `FOK` fills whole or not at all, and `DAY` orders expire at the exchange close.
   Orders wait while their market is closed: shares and options trade 09:30 to 16:00 New York time,

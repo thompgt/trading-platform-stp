@@ -204,9 +204,9 @@ export async function listCachedSymbols(db, { interval = null } = {}) {
 export async function lastBar(db, symbol) {
   if (!db) return null
   const [bar] = await db.all(
-    `SELECT bar_size, ts, close, volume FROM bars WHERE symbol = ?
+    `SELECT bar_size, ts, high, low, close, volume FROM bars WHERE symbol = ?
       ORDER BY date_trunc('day', ts) DESC, bar_size = '${DAILY}' DESC, ts DESC LIMIT 1`,
     symbol.toUpperCase(),
   )
-  return bar ? { barSize: bar.bar_size, ts: new Date(bar.ts), close: bar.close, volume: Number(bar.volume) } : null
+  return bar ? { barSize: bar.bar_size, ts: new Date(bar.ts), high: bar.high, low: bar.low, close: bar.close, volume: Number(bar.volume) } : null
 }

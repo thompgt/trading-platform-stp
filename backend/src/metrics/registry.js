@@ -76,6 +76,14 @@ export const pgQueryDuration = new Histogram({
   registers: [register],
 })
 
+export const tickStoreDuration = new Histogram({
+  name: 'stp_tick_store_duration_seconds',
+  help: 'Tick store latency in seconds, by store and operation; on DuckDB its statements are also in the DuckDB series',
+  labelNames: ['store', 'operation'],
+  buckets: API_BUCKETS,
+  registers: [register],
+})
+
 export const pgPoolConnections = new Gauge({
   name: 'stp_pg_pool_connections',
   help: 'Postgres pool connections, by state (total, idle)',
