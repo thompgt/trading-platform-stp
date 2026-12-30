@@ -102,7 +102,7 @@ README describes what is actually built and running.
   column, **Postgres** for the order domain — concurrent writers, row locking and transactions
   that commit whole or not at all. The rule that keeps the split honest: anything that can
   change a position, a balance or an order's state lives in Postgres, and DuckDB never holds
-  anything that cannot be recomputed from bars
+  anything that cannot be rebuilt from bars or Postgres
 - **Migrations as a first-class thing** (`backend/src/db/migrate.js`): numbered SQL files
   applied in order, exactly once, inside one transaction, guarded by a `pg_advisory_xact_lock`
   so a rolling deploy cannot have two instances applying the same file, and checksummed so
@@ -268,11 +268,15 @@ CREATE TABLE IF NOT EXISTS bars (
 )
 ```
 
-One table. The composite primary key makes re-fetching an overlapping range idempotent
+One table of prices. The composite primary key makes re-fetching an overlapping range idempotent
 (`INSERT OR REPLACE`), which is what lets ingestion be retried freely. Everything else in the
 system — trades, equity curves, risk alerts, signals — is *derived* from these rows at request
 time and is not persisted, which is why the replay side of the platform is reproducible from
 the bar cache alone.
+
+With Postgres configured, the same file also holds `tick_quotes` and `tick_fills`
+(`backend/src/ticks/`): each fill and the quote it traded against, copied from Postgres so the cost
+of trading can be measured. They are safe to delete; the next start fills them again.
 
 **1b. Transactional persistence — Postgres** (`backend/src/db/postgres.js`,
 `backend/migrations/`)
@@ -391,6 +395,8 @@ trading-platform-stp/
 │     ├─ books/                   lots, booking, funding, corporate actions, returns, gains, reconcile
 │     ├─ daily/dailyRun.js        the daily close and its scheduler
 │     ├─ pipeline/                stpPipeline.js (events + sweep) · executeOrder.js · settleExecution.js
+│     ├─ execution/               venue simulator · synthetic quotes · impact model · order slicing
+│     ├─ ticks/                   tick store (DuckDB) · writer that copies fills into it
 │     ├─ stores/                  breaks and settlement runs: Postgres, or memory without it
 │     ├─ simulation/              engine.js (cursor replay) · strategyRunner.js (execution)
 │     ├─ data/marketData.js       Yahoo fetch · DuckDB upsert/load · cached-symbol listing
@@ -618,6 +624,7 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `MARKET_HOURS` | backend env | `true` | Fill orders only while their market is open. `false` fills at any hour |
 | `DAILY_CLOSE` | backend env | `true` | Run the daily close after the market closes. It downloads prices from Yahoo |
 | `BENCHMARK_SYMBOL` | backend env | `SPY` | What portfolio returns are compared with |
+| `TICK_STORE` | backend env | `duckdb` | Where quotes and fills are kept for measuring trading cost. Only `duckdb` so far |
 | `EVENT_BUS` | backend env | `memory` | Where committed outbox events are published: `memory` (this process) or `kafka` |
 | `KAFKA_BROKERS` | backend env | — | Comma-separated `host:port` list; required when `EVENT_BUS=kafka` |
 | `KAFKA_PORT` | shell (compose) | `19092` | Port on this machine of the compose Kafka broker |
@@ -1102,7 +1109,11 @@ Planned, not built: measured execution costs, with KDB+/q as an optional tick st
   the fills, posts each to the double-entry journal at T+0, updates positions, and moves the
   order to `SETTLED`. Postgres is the work queue and events are only wake-ups: a sweep every
   5 seconds picks up anything a crash or a lost message left behind, and limit orders waiting
-  for their price. The price is the last bar's close, and a large order fills in
+  for their price. Buys fill from the ask and sells from the bid, plus market impact
+  that grows with the order. **The quotes are synthetic**: no free source publishes real ones, so a
+  seeded model builds them around the last bar's close, wider for volatile or thinly traded symbols.
+  A limit order rests until the last price reaches its limit, and never fills through it. Each fill
+  stores its quote, and each order its `arrivalPrice`, the midpoint when it was accepted. A large order fills in
   parts, each limited to `FILL_PARTICIPATION_PCT` of the bar's volume. `IOC` cancels what does not
   fill at once, `FOK` fills whole or not at all, and `DAY` orders expire at the exchange close.
   Orders wait while their market is closed: shares and options trade 09:30 to 16:00 New York time,

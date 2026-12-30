@@ -3,8 +3,8 @@
 Written 2026-12-24 from an audit of the code at that date. Every item is something the platform
 lacks or gets wrong today. The five marked **Bug** were confirmed by running the code; the rest come
 from reading it. Phases and design decisions stay in
-[t0-production-roadmap.md](t0-production-roadmap.md); some items appear in both. Items 6, 12 and 30 are
-planned in [kdb-roadmap.md](kdb-roadmap.md).
+[t0-production-roadmap.md](t0-production-roadmap.md); some items appear in both. Items 6 and 30 were
+built from [kdb-roadmap.md](kdb-roadmap.md), which also plans item 12.
 
 ✅ = done; its "Today" column describes how things were before. Options, futures, forwards and CFDs were
 added at the same time.
@@ -19,7 +19,7 @@ added at the same time.
 2. **Make it safe to use daily:** 1, 3, 4, 16–19, 43, 58, 61.
 3. **Make it useful daily:** 24, 25, 27, 31–33, 40, 64.
 
-**Skip for personal use:** 11, 30, 39, 49, 57, 66.
+**Skip for personal use:** 11, 39, 49, 57, 66.
 
 ## Orders and execution
 
@@ -30,7 +30,7 @@ added at the same time.
 | 3 | ✅ Expire `DAY` orders at the close | They wait forever | 1 | S |
 | 4 | ✅ Respect market hours | Orders fill at any time, on any day | 1 | S |
 | 5 | ✅ **Bug:** order routing | Every fill goes to the dark pool; fill probability is ignored | 1 | S |
-| 6 | Realistic fill prices | Random ±0.05%; the cost model never affects the price | 1 | M |
+| 6 | ✅ Realistic fill prices | Random ±0.05%; the cost model never affects the price | 1 | M |
 | 7 | ✅ Partial fills limited by volume | Any size fills completely | 2 | M |
 | 8 | TWAP/VWAP spread over the day | All slices fill at once | 2 | M |
 | 9 | Stop, stop-limit and trailing orders | Only market and limit | 2 | M |
@@ -64,7 +64,7 @@ added at the same time.
 | 27 | ✅ Scheduled daily refresh | Manual download only | 1 | S |
 | 28 | ✅ Data quality checks (gaps, spikes) | None | 2 | M |
 | 29 | Backup data source, with source labels | Yahoo only, unlabelled | 2 | M |
-| 30 | Quotes with bid and ask | Closing prices only | 3 | L |
+| 30 | ✅ Quotes with bid and ask (synthetic) | Closing prices only | 3 | L |
 
 ## Portfolio, P&L and risk
 
