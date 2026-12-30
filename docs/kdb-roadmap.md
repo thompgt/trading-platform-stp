@@ -1,6 +1,6 @@
 # Roadmap: adding KDB+/q as an optional tick store
 
-Written 2026-12-30. **Phases A and B are built; the rest is not.** This extends
+Written 2026-12-30. **Phases A to C are built; the rest is not.** This extends
 [t0-production-roadmap.md](t0-production-roadmap.md); its phases are lettered so they are not
 confused with that document's.
 
@@ -115,16 +115,21 @@ The backfill also repeats every minute over recent fills. A Kafka consumer misse
 published in the seconds before it is assigned its partitions, and a store that was down has to catch up.
 `costReport` gives cost against arrival price and against the midpoint; VWAP is left to phase C.
 
-### Phase C — Cost report *(M, no KDB)*
+### Phase C — Cost report *(M, no KDB)* — done
 
 Covers backlog item 12.
 
-- [ ] Cost per order in basis points: against arrival price, against the midpoint at each fill, and
+- [x] Cost per order in basis points: against arrival price, against the midpoint at each fill, and
       against VWAP.
-- [ ] An API route, described in the OpenAPI document, and a panel in the UI labelled as synthetic.
-- [ ] Prometheus timing for tick store queries, labelled by operation as the other stores are.
+- [x] An API route, described in the OpenAPI document, and a panel in the UI labelled as synthetic.
+- [x] Prometheus timing for tick store queries, labelled by operation as the other stores are.
 
 **Done when** a filled order shows its cost, and the figures match a hand-worked example in the tests.
+
+The route is `GET /api/orders/{id}/cost` and the panel is on the Order Blotter. There are no market trades
+to take a VWAP from, so it is estimated as (high + low + close) / 3 of the bar each fill traded on, and
+stored with the fill as its quote is. Fills are priced from the close, so on daily bars this figure says
+more about the day than about the execution. Any tick store must now return the VWAP columns too.
 
 ### Phase D — Connection test: go or stop *(S, needs a KX key)*
 

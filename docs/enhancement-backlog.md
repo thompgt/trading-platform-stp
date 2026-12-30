@@ -3,8 +3,8 @@
 Written 2026-12-24 from an audit of the code at that date. Every item is something the platform
 lacks or gets wrong today. The five marked **Bug** were confirmed by running the code; the rest come
 from reading it. Phases and design decisions stay in
-[t0-production-roadmap.md](t0-production-roadmap.md); some items appear in both. Items 6 and 30 were
-built from [kdb-roadmap.md](kdb-roadmap.md), which also plans item 12.
+[t0-production-roadmap.md](t0-production-roadmap.md); some items appear in both. Items 6, 12 and 30
+were built from [kdb-roadmap.md](kdb-roadmap.md).
 
 ✅ = done; its "Today" column describes how things were before. Options, futures, forwards and CFDs were
 added at the same time.
@@ -36,7 +36,7 @@ added at the same time.
 | 9 | Stop, stop-limit and trailing orders | Only market and limit | 2 | M |
 | 10 | Bracket orders (target plus stop) | None | 2 | M |
 | 11 | Opening and closing auction orders | None | 3 | M |
-| 12 | Post-trade cost report (fill vs arrival price) | Costs are estimated, never measured | 2 | M |
+| 12 | ✅ Post-trade cost report (fill vs arrival price) | Costs are estimated, never measured | 2 | M |
 
 ## Pre-trade risk
 
