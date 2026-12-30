@@ -8,3 +8,4 @@ test
 .oxlintrc.json
 Dockerfile
 .dockerignore
+*.lic

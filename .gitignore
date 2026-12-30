@@ -2,3 +2,8 @@
 .env.*
 !.env.example
 !backend/.env.example
+
+# KDB-X licence keys and data. The licence forbids sharing keys: each person gets their own from KX.
+*.lic
+.kx/
+kdb/data/
