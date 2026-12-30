@@ -1,6 +1,6 @@
 # Roadmap: adding KDB+/q as an optional tick store
 
-Written 2026-12-30. **Nothing here is built yet.** This extends
+Written 2026-12-30. **Phases A and B are built; the rest is not.** This extends
 [t0-production-roadmap.md](t0-production-roadmap.md); its phases are lettered so they are not
 confused with that document's.
 
@@ -36,7 +36,6 @@ flowchart LR
     PG -->|outbox| Bus["Event bus<br/><i>memory or Kafka</i>"]
     Bus --> Writer["Tick writer"]
     PG -.->|backfill| Writer
-    Gen --> Writer
     Writer --> Store{"TICK_STORE"}
     Store -->|duckdb, default| Duck[("DuckDB ticks")]
     Store -->|kdb, optional| Q[("KDB-X")]
@@ -81,32 +80,40 @@ developer's machine only and there is no KDB service in `docker-compose.yml`.
 Each phase can be shown on its own and leaves `main` green. Sizes match the
 [backlog](enhancement-backlog.md): S, M or L.
 
-### Phase A — Quotes, and fills that use them *(M, no KDB)*
+### Phase A — Quotes, and fills that use them *(M, no KDB)* — done
 
-Fills are priced at random within ±0.05% of a bar's close. Measuring those against a quote would
-measure noise, so the fill model has to change first. Covers backlog items 6 and 30.
+Fills were priced at random within ±0.05% of a bar's close. Measuring those against a quote would
+have measured noise, so the fill model had to change first. Covers backlog items 6 and 30.
 
-- [ ] A seeded quote generator: the same symbol, bar and time always give the same bid and ask, with a
+- [x] A seeded quote generator: the same symbol, bar and time always give the same bid and ask, with a
       wider spread for volatile or thinly traded symbols.
-- [ ] Every quote carries `source: 'synthetic'`.
-- [ ] Buys fill from the ask and sells from the bid, plus the market impact from
-      `execution/tca.js`, which no backend code calls today. Limit prices still hold.
-- [ ] Record the quote midpoint when an order is accepted (its arrival price), in a new migration.
+- [x] Every quote carries `source: 'synthetic'`.
+- [x] Buys fill from the ask and sells from the bid, plus the market impact from
+      `execution/tca.js`, which no backend code called before. Limit prices still hold.
+- [x] Record the quote midpoint when an order is accepted (its arrival price), in a new migration.
 
 **Done when** replaying an order gives the same quotes and fills, and a larger order costs more.
 
-### Phase B — The tick store, on DuckDB *(M, no KDB)*
+Two things worth knowing. Each fill's bid and ask are stored with it in Postgres, not worked out
+again later: bars are restated after a split, which would change the answer. And a market order
+reserves cash at the worst price it should see, not the last price, or a large one could fail to settle.
 
-- [ ] A small interface: `appendQuotes`, `appendFills`, `costReport`, `health`, `close`.
-- [ ] A DuckDB version using `ASOF JOIN`, selected by `TICK_STORE=duckdb` and used by default.
-- [ ] A writer subscribed to `executions.fills` through the existing event bus, so it works with
+### Phase B — The tick store, on DuckDB *(M, no KDB)* — done
+
+- [x] A small interface: `appendQuotes`, `appendFills`, `costReport`, `health`, `close`.
+- [x] A DuckDB version using `ASOF JOIN`, selected by `TICK_STORE=duckdb` and used by default.
+- [x] A writer subscribed to `executions.fills` through the existing event bus, so it works with
       either `EVENT_BUS` setting.
-- [ ] A backfill from Postgres at startup. Events are only wake-ups, and a new Kafka consumer group
+- [x] A backfill from Postgres at startup. Events are only wake-ups, and a new Kafka consumer group
       starts at the latest message, so earlier fills would otherwise be missing.
-- [ ] Fills keyed by execution id, so one delivered twice is stored once.
-- [ ] A shared set of tests that any tick store must pass.
+- [x] Fills keyed by execution id, so one delivered twice is stored once.
+- [x] A shared set of tests that any tick store must pass.
 
 **Done when** deleting the tick data and restarting rebuilds the same report.
+
+The backfill also repeats every minute over recent fills. A Kafka consumer misses whatever is
+published in the seconds before it is assigned its partitions, and a store that was down has to catch up.
+`costReport` gives cost against arrival price and against the midpoint; VWAP is left to phase C.
 
 ### Phase C — Cost report *(M, no KDB)*
 

@@ -26,6 +26,11 @@ describe('loadConfig', () => {
     })
   })
 
+  it('keeps ticks in duckdb unless told otherwise, and rejects a store it does not have', () => {
+    expect(load().tickStore).toBe('duckdb')
+    expect(() => load({ TICK_STORE: 'kdb' })).toThrow(/TICK_STORE must be duckdb, got "kdb"/)
+  })
+
   it('rejects a port that is not a number, rather than listening on a random one', () => {
     expect(() => load({ PORT: 'eight thousand' })).toThrow(/PORT must be a whole number/)
     expect(() => load({ PORT: '0' })).toThrow(/PORT must be between/)

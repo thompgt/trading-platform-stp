@@ -6,6 +6,8 @@ import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { InMemoryEventBus } from '../../src/events/eventBus.js'
 import { OutboxRelay } from '../../src/events/outboxRelay.js'
+import { worstPrice } from '../../src/execution/quoteModel.js'
+import { computeFees } from '../../src/posttrade/fees.js'
 import { StpPipeline } from '../../src/pipeline/stpPipeline.js'
 import { executeOrder } from '../../src/pipeline/executeOrder.js'
 import { ACCOUNTS } from '../../src/posttrade/ledger.js'
@@ -144,6 +146,45 @@ describeDb('straight-through pipeline', () => {
     prices.AAPL = 149
     expect((await run(day)).outcome).toBe('filled')
     expect((await orderOf(day)).avgFillPrice).toBeLessThan(150)
+  })
+
+  it('records the arrival price and the quote each fill traded against', async () => {
+    const id = await submit({ orderType: 'MARKET', limitPrice: undefined })
+    const { arrivalPrice } = await orderOf(id)
+    expect(arrivalPrice).toBeCloseTo(150, 0)
+    await run(id)
+    expect((await orderOf(id)).arrivalPrice).toBe(arrivalPrice)
+    const fills = await db.pg.query('SELECT price::int, quote_bid::int AS bid, quote_ask::int AS ask, quote_source FROM executions')
+    expect(fills.length).toBeGreaterThan(1)
+    for (const f of fills) {
+      expect(f.quote_source).toBe('synthetic')
+      expect(f.bid).toBeLessThan(f.ask)
+      expect(f.price).toBeGreaterThanOrEqual(f.ask)
+    }
+  })
+
+  it('reserves enough for a market buy to settle after its spread and impact', async () => {
+    const market = (quantity) => request(app).post('/api/orders').send({
+      clientOrderId: randomUUID(), accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY', orderType: 'MARKET', quantity,
+    })
+    // Half in something else first, or concentration refuses the order before cash does.
+    await run(await submit({ symbol: 'IBM', quantity: 2500, limitPrice: 200 }))
+    const cash = await ledger('1000')
+    // The most shares the cash covers at the worst price: fewer than at the last price.
+    const needed = (quantity) => {
+      const price = worstPrice({ symbol: 'AAPL', price: 150, assetClass: 'EQUITY' }, { side: 'BUY', quantity })
+      const grossCents = Math.round(quantity * price * 100)
+      return grossCents + computeFees({ side: 'BUY', qty: quantity, grossCents, assetClass: 'EQUITY' }).totalCents
+    }
+    let quantity = Math.floor(cash / 15_000)
+    while (needed(quantity) > cash) quantity--
+    const refused = await market(quantity + 1)
+    expect(refused.status).toBe(422)
+    expect(refused.body.error).toMatch(/buying power/)
+    const res = await market(quantity)
+    expect(res.status).toBe(201)
+    const { settled } = await run(res.body.order.id)
+    expect(settled.every((s) => s.status === 'SETTLED')).toBe(true)
   })
 
   it('holds the cash of a filled but unsettled buy against new orders', async () => {

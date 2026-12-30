@@ -16,6 +16,8 @@ import { createQuotes } from './instruments/quotes.js'
 import { DailyScheduler } from './daily/dailyRun.js'
 import { setInteractionRecorder } from './agents/llmJson.js'
 import { aiInteractionStore } from './stores/aiInteractionStore.js'
+import { createTickStore } from './ticks/tickStore.js'
+import { TickWriter } from './ticks/tickWriter.js'
 import { fundNewAccounts } from './books/funding.js'
 
 // Validate everything before opening a file handle or a socket. A misconfigured process that
@@ -92,6 +94,10 @@ const pipeline = pg
     })
   : null
 pipeline?.start().catch((err) => logger.error('pipeline could not subscribe; relying on its sweep', { err }))
+// Copies fills and their quotes to the tick store, which nothing in the order path waits for.
+const tickStore = pg ? createTickStore({ type: config.tickStore, db }) : null
+const tickWriter = pg ? new TickWriter({ pg, eventBus, store: tickStore, logger }) : null
+tickWriter?.start().catch((err) => logger.error('tick writer could not subscribe; relying on its catch-up', { err }))
 // Refreshes prices and closes the books after each session, catching up now if one was missed.
 const scheduler = pg ? new DailyScheduler({ pg, db, quotes, benchmark: config.benchmark, logger }) : null
 if (config.dailyClose) scheduler?.start()
@@ -108,6 +114,7 @@ const lifecycle = createLifecycle({
   extraClosers: [
     ...(relay ? [() => relay.stop()] : []),
     ...(pipeline ? [() => pipeline.stop()] : []),
+    ...(tickWriter ? [() => tickWriter.stop(), () => tickStore.close()] : []),
     ...(scheduler ? [() => scheduler.stop()] : []),
     () => streamHub?.close(),
     () => eventBus.close(),
