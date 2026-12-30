@@ -100,10 +100,10 @@ describe('OrderBlotter', () => {
 })
 
 describe('changing an order', () => {
-  const open = (overrides) => {
+  const open = (overrides, name = 'T-1') => {
     client.get.mockImplementation(async (path) => (path.endsWith('/events') ? { events: [] } : { orders: [order(overrides)] }))
     render(<OrderBlotter />)
-    return screen.findByText('T-1').then((cell) => userEvent.click(cell))
+    return screen.findByText(name).then((cell) => userEvent.click(cell))
   }
   beforeEach(() => vi.clearAllMocks())
 
@@ -132,6 +132,14 @@ describe('changing an order', () => {
   it('does not offer to change a finished order', async () => {
     await open({ status: 'SETTLED' })
     expect(screen.queryByRole('form', { name: 'Change order' })).not.toBeInTheDocument()
+  })
+
+  it('shows what an order cost once some of it has filled', async () => {
+    await open()
+    expect(screen.queryByText('Execution cost')).not.toBeInTheDocument()
+    await open({ clientOrderId: 'T-2', status: 'SETTLED', filledQuantity: 100 }, 'T-2')
+    expect(await screen.findByText('Execution cost')).toBeInTheDocument()
+    expect(client.get).toHaveBeenCalledWith('/orders/o-1/cost')
   })
 
   it('sells the lots that were ticked', async () => {
