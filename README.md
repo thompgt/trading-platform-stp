@@ -1077,6 +1077,9 @@ strategy and copilot Groq agents, orders and the portfolio, rules-based risk eva
 triage, the indicator library and signal generation, and the full observability stack. The
 Reporting charts and the Agent Activity roster are still sample data.
 
+Planned, not built: measured execution costs, with KDB+/q as an optional tick store. See
+**[docs/kdb-roadmap.md](./docs/kdb-roadmap.md)**.
+
 - **Market data scope is deliberately keyless.** This is an educational project you run on
   your own machine, so every data source must work without an API key: US equities from
   synthetic data or Yahoo Finance, options and US Treasuries model-priced from equity bars and

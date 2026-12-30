@@ -3,7 +3,8 @@
 Written 2026-12-24 from an audit of the code at that date. Every item is something the platform
 lacks or gets wrong today. The five marked **Bug** were confirmed by running the code; the rest come
 from reading it. Phases and design decisions stay in
-[t0-production-roadmap.md](t0-production-roadmap.md); some items appear in both.
+[t0-production-roadmap.md](t0-production-roadmap.md); some items appear in both. Items 6, 12 and 30 are
+planned in [kdb-roadmap.md](kdb-roadmap.md).
 
 ✅ = done; its "Today" column describes how things were before. Options, futures, forwards and CFDs were
 added at the same time.

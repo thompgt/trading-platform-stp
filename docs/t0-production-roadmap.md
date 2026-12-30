@@ -163,6 +163,11 @@ The foundation everything else stands on. Nothing here is UI work.
 - [ ] Accessibility pass on every page; keyboard-only operation of the blotter.
 - [ ] Security review: dependency audit, authz test per route, secrets out of env files.
 
+### Optional — Measured execution costs and KDB+/q
+
+Planned separately in [kdb-roadmap.md](kdb-roadmap.md). DuckDB stays the default, and KDB is never
+required to run the platform.
+
 ---
 
 ## Things that will not be true, and should be said out loud
