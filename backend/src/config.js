@@ -14,6 +14,7 @@
  * test can supply a configuration without mutating the process.
  */
 import { randomBytes } from 'node:crypto'
+import { TICK_STORES } from './ticks/tickStore.js'
 
 /** The smallest API key we will accept from an operator, in characters. */
 const MIN_API_KEY_LENGTH = 16
@@ -158,6 +159,8 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
     // What portfolios are compared with.
     benchmark: (env.BENCHMARK_SYMBOL || 'SPY').trim().toUpperCase(),
     eventBus: env.EVENT_BUS || 'memory',
+    // Where quotes and fills are kept for measuring the cost of trading.
+    tickStore: env.TICK_STORE || 'duckdb',
     // Where traces are sent, as an OTLP/HTTP base URL. Unset, nothing is traced or sent.
     otlpEndpoint: env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim() || null,
     kafkaBrokers: (env.KAFKA_BROKERS || '')
@@ -168,6 +171,9 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
 
   for (const name of ['DAILY_CLOSE', 'MARKET_HOURS']) {
     if (!['true', 'false', '', undefined].includes(env[name])) problems.push(`${name} must be true or false, got "${env[name]}"`)
+  }
+  if (!TICK_STORES.includes(config.tickStore)) {
+    problems.push(`TICK_STORE must be ${TICK_STORES.join(' or ')}, got "${config.tickStore}"`)
   }
   if (!['memory', 'kafka'].includes(config.eventBus)) {
     problems.push(`EVENT_BUS must be memory or kafka, got "${config.eventBus}"`)
