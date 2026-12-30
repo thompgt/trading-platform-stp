@@ -136,7 +136,12 @@ more about the day than about the execution. Any tick store must now return the 
 The largest unknown is the Node client. [`node-q`](https://github.com/michaelwittig/node-q) is MIT
 licensed but was last released in September 2023, and nothing found says it works with KDB-X.
 
-- [ ] Register with KX and install KDB-X. On Windows it runs only inside WSL.
+- [x] Write the test: [`kdb/connection-test`](../kdb/connection-test/check.mjs). It covers the two points
+      below, starts and stops its own q, and prints GO or STOP. It has run only against a stand-in for
+      q's wire format, so its q code is still untried.
+- [ ] Register with KX and install KDB-X. On Windows it runs only inside WSL, and the installer needs
+      `curl` and `unzip`.
+- [ ] Run the test: `cd kdb/connection-test && npm ci && npm run check`.
 - [ ] From Node: connect with a password, write a batch, run a parameterised query, and reconnect
       after q restarts.
 - [ ] Check symbols, 64-bit integers, nulls and timestamps in both directions. JavaScript dates stop at
@@ -144,6 +149,14 @@ licensed but was last released in September 2023, and nothing found says it work
 
 **Go** if all of that works. **Otherwise** try KX's Python client, `pykx`, in a small separate service.
 If that fails too, stop: phases A to C stand without it.
+
+Already known about `node-q` 2.7.0 on Node 22, for phase F:
+
+- Its `timestamp()` type is some nanoseconds out when writing. Send times as longs and cast them in q.
+- It refuses null inside a list. Send `Long.MIN_VALUE` for a missing long or time, and `NaN` for a float.
+- By default it reads 64-bit integers as JavaScript numbers, which are not exact. Set `long2number: false`.
+- A request has no timeout, and is never answered if the connection drops. The caller must add one.
+- On Windows, WSL's port accepts connections for about a second after q exits, so reconnecting needs retries.
 
 ### Phase E — The q side *(M)*
 
@@ -170,8 +183,8 @@ If that fails too, stop: phases A to C stand without it.
 ### Phase G — Document it *(S)*
 
 - [ ] README setup steps, including WSL and where each person gets a key.
-- [ ] `kc.lic`, `k4.lic` and KDB data folders in `.gitignore`. Do this before any key reaches a checkout,
-      so in practice at the start of phase D.
+- [x] `kc.lic`, `k4.lic` and KDB data folders in `.gitignore`. Done at the start of phase D, before any
+      key reached a checkout.
 - [ ] A runbook entry for "tick store unavailable".
 
 ---
