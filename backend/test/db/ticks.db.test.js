@@ -7,6 +7,7 @@ import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { InMemoryEventBus } from '../../src/events/eventBus.js'
 import { TOPICS } from '../../src/events/topics.js'
 import { executeOrder } from '../../src/pipeline/executeOrder.js'
+import { register, resetMetrics } from '../../src/metrics/registry.js'
 import { createTickStore } from '../../src/ticks/tickStore.js'
 import { TickWriter } from '../../src/ticks/tickWriter.js'
 
@@ -25,7 +26,7 @@ describeDb('tick writer', () => {
     await initSchema(duck)
     await seed(db.pg)
     deps = { pg: db.pg, quotes: testQuotes(db.pg, { AAPL: { price: 150, vwap: 149.5 }, IBM: 200 }), isOpen: alwaysOpen }
-    app = createApp(duck, deps)
+    app = createApp(duck, { ...deps, tickStore: createTickStore({ db: duck }) })
     bus = new InMemoryEventBus()
     errors = []
   })
@@ -93,6 +94,42 @@ describeDb('tick writer', () => {
     expect(await report()).toEqual([])
     down = false
     await expect.poll(async () => (await report())[0]?.quantity).toBe(1000)
+  })
+
+  it('serves what an order cost, saying when fills are still on their way', async () => {
+    const { id, arrivalPrice } = await trade()
+    const cost = () => request(app).get(`/api/orders/${id}/cost`)
+    expect((await cost().expect(200)).body).toEqual({ cost: null, pending: true })
+    await writer().catchUp()
+    resetMetrics()
+    const { body } = await cost().expect(200)
+    expect(body.pending).toBe(false)
+    expect(body.cost).toMatchObject({ orderId: id, quantity: 1000, arrivalPrice, avgVwap: 149.5, quoteSource: 'synthetic' })
+    expect(body.cost.arrivalCostBps).toBeCloseTo((body.cost.avgPrice / arrivalPrice - 1) * 10_000, 6)
+    expect(body.cost.vwapCostBps).toBeCloseTo((body.cost.avgPrice / 149.5 - 1) * 10_000, 6)
+    expect(await register.getSingleMetricAsString('stp_tick_store_duration_seconds'))
+      .toMatch(/_count\{[^}]*store="duckdb",operation="costReport"[^}]*\} 1/)
+  })
+
+  it('has no cost for an order that has not filled, or does not exist', async () => {
+    const { body } = await request(app).post('/api/orders').send({
+      clientOrderId: randomUUID(), accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY', orderType: 'LIMIT', quantity: 10, limitPrice: 149,
+    }).expect(201)
+    expect((await request(app).get(`/api/orders/${body.order.id}/cost`).expect(200)).body).toEqual({ cost: null, pending: false })
+    await request(app).get(`/api/orders/${randomUUID()}/cost`).expect(404)
+    await request(app).get('/api/orders/nope/cost').expect(400)
+  })
+
+  it('says costs are unavailable when the tick store is down, while orders still answer', async () => {
+    const { id } = await trade()
+    const costReport = async () => { throw new Error('secret path') }
+    for (const tickStore of [null, { costReport }]) {
+      const broken = createApp(duck, { ...deps, tickStore })
+      const res = await request(broken).get(`/api/orders/${id}/cost`).expect(503)
+      expect(res.body).toMatchObject({ kind: 'unavailable', error: expect.stringContaining('unavailable') })
+      expect(res.body.error).not.toContain('secret')
+      await request(broken).get(`/api/orders/${id}`).expect(200)
+    }
   })
 
   it('later passes read only recent fills, and still pick up new ones', async () => {

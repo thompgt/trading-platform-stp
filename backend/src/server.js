@@ -142,6 +142,7 @@ const app = createApp(db, {
   benchmark: config.benchmark,
   scheduler,
   eventBus,
+  tickStore,
 })
 streamHub = app.locals.streamHub
 // Subscribe now rather than on the first browser. A new Kafka consumer group starts at the

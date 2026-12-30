@@ -586,7 +586,7 @@
     },
     {
       "type": "timeseries",
-      "title": "DuckDB query time (p95)",
+      "title": "DuckDB and tick store query time (p95)",
       "gridPos": { "h": 7, "w": 8, "x": 16, "y": 38 },
       "datasource": { "type": "prometheus", "uid": "stp-prometheus" },
       "targets": [
@@ -594,6 +594,11 @@
           "expr": "histogram_quantile(0.95, sum by (le, operation) (rate(stp_duckdb_query_duration_seconds_bucket[$__rate_interval])))",
           "refId": "A",
           "legendFormat": "{{operation}}"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, operation) (rate(stp_tick_store_duration_seconds_bucket[$__rate_interval])))",
+          "refId": "B",
+          "legendFormat": "ticks: {{operation}}"
         }
       ],
       "fieldConfig": {

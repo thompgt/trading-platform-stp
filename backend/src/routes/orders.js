@@ -28,8 +28,9 @@ const API_ACTOR = 'api'
  * @param {object} deps
  * @param {object|null} deps.pg Postgres handle (db/postgres.js); without it every route 503s
  * @param {object|null} [deps.quotes] prices, from instruments/quotes.js
+ * @param {object|null} [deps.tickStore] see ticks/duckdbTickStore.js; without it only the cost route 503s
  */
-export function ordersRouter({ pg = null, quotes = null } = {}) {
+export function ordersRouter({ pg = null, quotes = null, tickStore = null } = {}) {
   const router = Router()
 
   /**
@@ -138,6 +139,24 @@ export function ordersRouter({ pg = null, quotes = null } = {}) {
         [id],
       )
       return res.json({ events: rows.map(toApiOrderEvent) })
+    } catch (err) {
+      return next(err)
+    }
+  })
+
+  /**
+   * What the order cost to trade. Fills reach the tick store just after they happen, so
+   * `pending` says when it has not caught up with the order yet.
+   */
+  router.get('/:id/cost', async (req, res, next) => {
+    try {
+      const id = parseOrderId(req.params)
+      const order = await pg.one(`SELECT filled_quantity FROM orders WHERE id = $1`, [id])
+      if (!order) throw httpError(404, `Order ${id} not found`, { kind: 'not_found' })
+      const unavailable = (cause) => httpError(503, 'Trading costs are unavailable: the tick store did not answer', { kind: 'unavailable', cause })
+      if (!tickStore) throw unavailable()
+      const [cost = null] = await tickStore.costReport({ orderId: id }).catch((err) => { throw unavailable(err) })
+      return res.json({ cost, pending: (cost?.quantity ?? 0) < Number(order.filled_quantity) })
     } catch (err) {
       return next(err)
     }
