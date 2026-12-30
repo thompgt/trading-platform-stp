@@ -47,6 +47,22 @@ export function describeTickStore(name, open) {
       expect(row.midCostBps).toBeCloseTo(20, 6)
     })
 
+    it('measures against the VWAP of the bars it traded on, over the fills that have one', async () => {
+      await store.appendFills([
+        fill('a', { quantity: 300, price: 100.2, vwap: 100 }),
+        fill('b', { quantity: 100, price: 101.4, vwap: 102, ts: at(20) }),
+        fill('c', { quantity: 50, price: 500, ts: at(30) }),
+        fill('d', { orderId: 'order-2', side: 'SELL', price: 99.8, vwap: 100, ts: at(40) }),
+        fill('e', { orderId: 'order-3', ts: at(50) }),
+      ])
+      const [buy, sell, none] = await store.costReport()
+      expect(buy).toMatchObject({ quantity: 450, vwapQuantity: 400 })
+      expect(buy.avgVwap).toBeCloseTo(100.5, 9) // (300 × 100 + 100 × 102) / 400
+      expect(buy.vwapCostBps).toBeCloseTo(0, 6) // paid (300 × 100.2 + 100 × 101.4) / 400 = 100.5 too
+      expect(sell.vwapCostBps).toBeCloseTo(20, 6) // sold 0.20 below 100
+      expect(none).toMatchObject({ vwapQuantity: 0, avgVwap: null, vwapCostBps: null })
+    })
+
     it('uses the latest quote at or before the fill, for the same symbol, however they arrive', async () => {
       await store.appendFills([fill('a', { ts: at(10) })])
       await store.appendQuotes([quote(11, 500, 501), quote(9, 99, 101), quote(5, 1, 2), quote(10, 700, 701, 'IBM')])

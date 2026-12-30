@@ -29,6 +29,14 @@ describe('quote statistics', () => {
     expect((await quotes.get(['AAPL'])).get('AAPL').stats).toBeUndefined()
   })
 
+  it('estimates VWAP from the bar, where volume is published', async () => {
+    const bar = (symbol, volume) => ({ symbol, ts: new Date(Date.UTC(2026, 0, 5)), open: 100, high: 104, low: 98, close: 101, volume })
+    await storeBars(db, [bar('AAPL', 5000), bar('IDLE', 0), bar('^GSPC', 5000)])
+    const quotes = quotesFor(row('AAPL'), row('IDLE'), row('^GSPC', { asset_class: 'INDEX' }), row('AAPL-CFD', { asset_class: 'CFD', underlying: 'AAPL', price_symbol: null }))
+    const vwaps = [...(await quotes.get(['AAPL', 'IDLE', '^GSPC', 'AAPL-CFD'])).values()].map((q) => q.vwap)
+    expect(vwaps).toEqual([101, null, null, null]) // (104 + 98 + 101) / 3
+  })
+
   it('takes a contract\'s from its underlying, and says so when there is too little history', async () => {
     await bars('AAPL', 5, () => 3_000_000)
     const quotes = quotesFor(row('AAPL'), row('AAPL-CFD', { asset_class: 'CFD', underlying: 'AAPL', price_symbol: null }))

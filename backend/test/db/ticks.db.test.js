@@ -24,7 +24,7 @@ describeDb('tick writer', () => {
     duck = openDatabase(':memory:')
     await initSchema(duck)
     await seed(db.pg)
-    deps = { pg: db.pg, quotes: testQuotes(db.pg, { AAPL: 150, IBM: 200 }), isOpen: alwaysOpen }
+    deps = { pg: db.pg, quotes: testQuotes(db.pg, { AAPL: { price: 150, vwap: 149.5 }, IBM: 200 }), isOpen: alwaysOpen }
     app = createApp(duck, deps)
     bus = new InMemoryEventBus()
     errors = []
@@ -60,6 +60,7 @@ describeDb('tick writer', () => {
     expect(before.map((r) => r.orderId)).toEqual([first.id, second.id])
     expect(before[0]).toMatchObject({ quantity: 1000, quotedQuantity: 1000, arrivalPrice: first.arrivalPrice, quoteSource: 'synthetic' })
     expect(before.every((r) => r.midCostBps > 0)).toBe(true)
+    expect(before.map((r) => [r.vwapQuantity, r.avgVwap])).toEqual([[1000, 149.5], [0, null]])
 
     await duck.run('DROP TABLE tick_fills')
     await duck.run('DROP TABLE tick_quotes')

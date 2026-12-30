@@ -7,8 +7,8 @@
  * Every tick store has the same five functions, and passes test/ticks/tickStoreContract.js:
  *
  *   appendQuotes(quotes)  [{ symbol, ts, bid, ask, source }], once per symbol and time
- *   appendFills(fills)    [{ executionId, orderId, symbol, side, quantity, price, arrivalPrice, ts }],
- *                         once per execution id
+ *   appendFills(fills)    [{ executionId, orderId, symbol, side, quantity, price, arrivalPrice, ts,
+ *                         vwap }], once per execution id
  *   costReport(filter)    one row per order; see below
  *   health()              { status, type }
  *   close()
@@ -40,8 +40,11 @@ const SCHEMA = [
     quantity ${QUANTITY} NOT NULL,
     price ${PRICE} NOT NULL,
     arrival_price ${PRICE},
-    ts TIMESTAMP NOT NULL
+    ts TIMESTAMP NOT NULL,
+    vwap ${PRICE}
   )`,
+  // For tables made before the column was.
+  `ALTER TABLE tick_fills ADD COLUMN IF NOT EXISTS vwap ${PRICE}`,
 ]
 
 /** @param {object} db an open DuckDB handle, which stays the caller's to close */
@@ -78,19 +81,19 @@ export function createDuckdbTickStore(db) {
 
     appendFills: (fills) =>
       append('tick_fills', fills.map((f) => [
-        f.executionId, f.orderId, f.symbol, f.side, f.quantity, f.price, f.arrivalPrice ?? null, f.ts,
+        f.executionId, f.orderId, f.symbol, f.side, f.quantity, f.price, f.arrivalPrice ?? null, f.ts, f.vwap ?? null,
       ])),
 
     /**
      * What each order cost to trade, in basis points; positive is worse for the order. Against
-     * the arrival price, and against the midpoint quoted as each fill happened: the latest quote
-     * at or before it.
+     * the arrival price; against the midpoint quoted as each fill happened, the latest quote at or
+     * before it; and against the VWAP of the bar each fill traded on.
      *
-     * A cost is null when there is nothing to measure it against. `quotedQuantity` is how much
-     * of the order the midpoint figures cover.
+     * A cost is null when there is nothing to measure it against. `quotedQuantity` and
+     * `vwapQuantity` are how much of the order the midpoint and VWAP figures cover.
      *
      * @param {{ orderId?: string, symbol?: string }} [filter]
-     * @returns {Promise<Array<{ orderId, symbol, side, quantity, avgPrice, arrivalPrice, quotedQuantity, avgMid, arrivalCostBps, midCostBps, quoteSource }>>}
+     * @returns {Promise<Array<{ orderId, symbol, side, quantity, avgPrice, arrivalPrice, quotedQuantity, avgMid, arrivalCostBps, midCostBps, vwapQuantity, avgVwap, vwapCostBps, quoteSource }>>}
      *   in order of first fill
      */
     async costReport({ orderId, symbol } = {}) {
@@ -114,13 +117,18 @@ export function createDuckdbTickStore(db) {
                   COALESCE(sum(quantity) FILTER (source IS NOT NULL), 0)::DOUBLE AS quoted_quantity,
                   sum(quantity * price) FILTER (source IS NOT NULL)::DOUBLE AS quoted_paid,
                   sum(quantity * both_sides)::DOUBLE / 2 AS at_mid,
+                  COALESCE(sum(quantity) FILTER (vwap IS NOT NULL), 0)::DOUBLE AS vwap_quantity,
+                  sum(quantity * price) FILTER (vwap IS NOT NULL)::DOUBLE AS vwap_paid,
+                  sum(quantity * vwap)::DOUBLE AS at_vwap,
                   max(source) AS source
              FROM quoted GROUP BY order_id, symbol, side, sign
          )
          SELECT *, paid / quantity AS avg_price,
                 CASE WHEN quoted_quantity > 0 THEN at_mid / quoted_quantity END AS avg_mid,
+                CASE WHEN vwap_quantity > 0 THEN at_vwap / vwap_quantity END AS avg_vwap,
                 sign * (paid / quantity / arrival_price - 1) * 10000 AS arrival_cost_bps,
-                sign * (quoted_paid / at_mid - 1) * 10000 AS mid_cost_bps
+                sign * (quoted_paid / at_mid - 1) * 10000 AS mid_cost_bps,
+                sign * (vwap_paid / at_vwap - 1) * 10000 AS vwap_cost_bps
            FROM orders ORDER BY first_fill, order_id`,
         ...params,
       )
@@ -135,6 +143,9 @@ export function createDuckdbTickStore(db) {
         avgMid: r.avg_mid,
         arrivalCostBps: r.arrival_cost_bps,
         midCostBps: r.mid_cost_bps,
+        vwapQuantity: r.vwap_quantity,
+        avgVwap: r.avg_vwap,
+        vwapCostBps: r.vwap_cost_bps,
         quoteSource: r.source,
       }))
     },
