@@ -44,7 +44,7 @@ const schemas = {
     side: { enum: ['BUY', 'SELL'] }, orderType: { enum: ['MARKET', 'LIMIT'] },
     timeInForce: { enum: ['DAY', 'IOC', 'FOK', 'GTC'] },
     quantity: num, limitPrice: nullable('number'), status: { enum: requests.ORDER_STATUSES },
-    filledQuantity: num, avgFillPrice: nullable('number'), expiresAt: { type: ['string', 'null'], format: 'date-time' },
+    filledQuantity: num, avgFillPrice: nullable('number'), arrivalPrice: nullable('number'), expiresAt: { type: ['string', 'null'], format: 'date-time' },
     lotIds: { type: ['array', 'null'], items: text }, version: { type: 'integer' },
     createdAt: time, updatedAt: time,
   }),

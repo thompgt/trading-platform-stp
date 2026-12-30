@@ -1,3 +1,5 @@
+import { worstPrice } from '../execution/quoteModel.js'
+import { marketOf } from '../instruments/quotes.js'
 import { accountExposure } from '../books/exposure.js'
 import { isoDate, isStalePrice, marketDate } from '../posttrade/calendar.js'
 import { evaluatePreTrade } from './preTradeRisk.js'
@@ -23,6 +25,7 @@ export async function judgeOrder(tx, order, quotes, { exceptOrderId, haltReason 
     limitPrice: order.limitPrice ?? null,
     instrument: quote?.instrument ?? null,
     marketPrice: quote?.price ?? null,
+    expectedPrice: quote?.price > 0 ? worstPrice(marketOf(quote), order) : null,
     stalePriceDate: quote?.asOf && isStalePrice(quote.asOf) ? isoDate(quote.asOf) : null,
     underlyingPrice: quote?.underlyingPrice ?? null,
     availableCents: exposure.availableCents,

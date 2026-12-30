@@ -31,6 +31,7 @@ export const OPTION_PRICE_COLLAR = 0.5
  * @param {number} input.quantity whole shares or contracts
  * @param {number|null} [input.limitPrice] dollars per unit; none for a market order
  * @param {number|null} input.marketPrice
+ * @param {number|null} [input.expectedPrice] what a market order may pay once its spread and impact are counted
  * @param {string|null} [input.haltReason] why trading is stopped, when it is
  * @param {string|null} [input.stalePriceDate] the price's date, when it is too old to trade on
  * @param {number|null} [input.underlyingPrice] for an option
@@ -42,7 +43,7 @@ export const OPTION_PRICE_COLLAR = 0.5
  * @returns {{ decision: 'ACCEPT'|'REJECT', reasons: string[], alerts: object[], notionalCents: number|null, reservedCents: number }}
  */
 export function evaluatePreTrade(input, limits = DEFAULT_LIMITS) {
-  const { symbol, instrument, side, quantity, limitPrice = null, marketPrice, underlyingPrice = null } = input
+  const { symbol, instrument, side, quantity, limitPrice = null, marketPrice, expectedPrice = null, underlyingPrice = null } = input
   const { availableCents, equityCents, position, today, haltReason = null, stalePriceDate = null } = input
   const refuse = (reason) => ({ decision: 'REJECT', reasons: [reason], alerts: [], notionalCents: null, reservedCents: 0 })
 
@@ -63,7 +64,7 @@ export function evaluatePreTrade(input, limits = DEFAULT_LIMITS) {
 
   const { multiplier, assetClass } = instrument
   const buying = side === 'BUY'
-  const price = limitPrice ?? marketPrice
+  const price = limitPrice ?? expectedPrice ?? marketPrice
   const notional = valueCents(quantity, price, multiplier)
   const reasons = []
   // A fill has to be worth at least a cent, or there is nothing to post to the ledger.

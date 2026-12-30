@@ -4,6 +4,8 @@ import { validate } from '../middleware/validate.js'
 import { httpError } from '../middleware/errors.js'
 import { amendOrderBody, cancelOrderBody, createOrderBody, listOrdersQuery, orderIdParam } from '../schemas/requests.js'
 import { heldSymbols } from '../books/exposure.js'
+import { quoteAt } from '../execution/quoteModel.js'
+import { marketOf } from '../instruments/quotes.js'
 import { nextSessionClose } from '../posttrade/calendar.js'
 import { amendOrder, cancelOrder } from '../orders/changeOrder.js'
 import { judgeOrder } from '../orders/judge.js'
@@ -34,7 +36,7 @@ export function ordersRouter({ pg = null, quotes = null } = {}) {
    * Prices for the order and everything its account holds. Read outside the transaction: market
    * data is a different store, and an input to the decision, not state the transaction protects.
    */
-  const loadQuotes = async (accountId, symbol) => quotes.get([symbol, ...(await heldSymbols(pg, accountId))])
+  const loadQuotes = async (accountId, symbol) => quotes.get([symbol, ...(await heldSymbols(pg, accountId))], { statsFor: symbol })
 
   router.use((req, res, next) => {
     if (pg) return next()
@@ -231,7 +233,12 @@ async function submitOrder(tx, { order, idempotencyKey, requestHash, quotes }) {
 
   const { risk, facts } = await judgeOrder(tx, order, quotes, { haltReason: halt?.reason })
   const accepted = risk.decision === 'ACCEPT'
-  if (accepted) await tx.query('UPDATE orders SET reserved_cents = $1 WHERE id = $2', [risk.reservedCents, pending.id])
+  if (accepted) {
+    const arrival = quoteAt(marketOf(quotes.get(order.symbol)), new Date())
+    await tx.query('UPDATE orders SET reserved_cents = $1, arrival_mid = $2 WHERE id = $3', [
+      risk.reservedCents, toMicros(arrival.mid), pending.id,
+    ])
+  }
   const final = await transitionOrder(tx, pending, accepted ? 'WORKING' : 'REJECTED', {
     actor: 'pre-trade-risk',
     payload: facts,

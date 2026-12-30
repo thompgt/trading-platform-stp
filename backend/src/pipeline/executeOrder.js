@@ -1,5 +1,6 @@
 import { generateExecutionSchedule } from '../execution/sor.js'
 import { simulateVenueExecution } from '../execution/venueSim.js'
+import { marketOf } from '../instruments/quotes.js'
 import { insertOutboxEvent } from '../db/outbox.js'
 import { TOPICS } from '../events/topics.js'
 import { seededRandom } from '../lib/seededRandom.js'
@@ -51,7 +52,7 @@ export async function executeOrder(
   if (!symbolRow) return none('skipped')
   const { symbol } = symbolRow
   // DuckDB is another store: read it before taking a row lock, not while holding one.
-  const quote = (await quotes.get([symbol])).get(symbol)
+  const quote = (await quotes.get([symbol], { statsFor: symbol })).get(symbol)
 
   return pg.transaction(async (tx) => {
     const row = await tx.one(`SELECT ${ORDER_COLUMNS} FROM orders WHERE id = $1 FOR UPDATE`, [orderId])
@@ -81,9 +82,9 @@ export async function executeOrder(
 
     const quantity = Math.min(wanted, available)
     const slices = generateExecutionSchedule({ ...order, quantity })
-    // A later pass over the same order draws different prices from the first.
+    // A later pass over the same order draws different venues from the first.
     const random = seededRandom(order.filledQuantity === 0 ? order.id : `${order.id}:${order.filledQuantity}`)
-    const fills = await simulateVenueExecution(order, slices, quote.price, { random, now })
+    const fills = await simulateVenueExecution(order, slices, marketOf(quote), { filledBefore: order.filledQuantity, random, now })
 
     const { multiplier, assetClass } = quote.instrument
     const earlier = await tx.query(`SELECT quantity, price FROM executions WHERE order_id = $1`, [order.id])
@@ -101,11 +102,12 @@ export async function executeOrder(
       prior.qty += fill.quantity
       prior.grossCents += grossCents
       await tx.query(
-        `INSERT INTO executions (id, order_id, venue_exec_id, venue, quantity, price, fee_cents, regulatory_cents, bar_ts, executed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        `INSERT INTO executions (id, order_id, venue_exec_id, venue, quantity, price, fee_cents, regulatory_cents, bar_ts, executed_at,
+                                 quote_bid, quote_ask, quote_source)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
         [
           fill.id, order.id, fill.venueExecId, fill.venue, fill.quantity, priceMicros, fees.totalCents, fees.regulatoryCents,
-          quote.barTs, fill.executedAt,
+          quote.barTs, fill.executedAt, toMicros(fill.bid), toMicros(fill.ask), fill.quoteSource,
         ],
       )
       filled += fill.quantity

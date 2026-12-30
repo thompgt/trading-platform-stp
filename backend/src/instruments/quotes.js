@@ -1,11 +1,19 @@
 import { lastBar, loadBars } from '../data/marketData.js'
 import { sessionClose } from '../posttrade/calendar.js'
-import { INSTRUMENT_COLUMNS, toInstrument } from './instrument.js'
+import { INSTRUMENT_COLUMNS, isDerivative, toInstrument } from './instrument.js'
 import { blackScholes, forwardPrice, realisedVolatility, yearsUntil } from './pricing.js'
 
 /** Classes with no traded volume to limit a fill by. */
 const NO_VOLUME = ['INDEX', 'FX', 'FUND']
 const VOLATILITY_BARS = 61
+/** Daily bars that average volume is taken over: about a month of trading. */
+const VOLUME_BARS = 20
+const TRADING_DAYS = 252
+
+/** A quote as the simulated venue needs it to work out a bid, an ask and an order's impact. */
+export const marketOf = ({ instrument, price, barTs, asOf, stats }) => ({
+  symbol: instrument.symbol, assetClass: instrument.assetClass, price, barTs: barTs ?? asOf ?? null, ...stats,
+})
 
 export async function findInstruments(db, symbols) {
   const rows = await db.query(`SELECT ${INSTRUMENT_COLUMNS} FROM instruments WHERE symbol = ANY($1)`, [symbols])
@@ -19,7 +27,8 @@ export async function findInstruments(db, symbols) {
  * A quote is `{ instrument, price, asOf, volume, barTs, underlyingPrice, volatility?, greeks? }`.
  * `price` is null when there is nothing to price from, and `volume` when none is published.
  * `asOf` is the time of the bar the price comes from, the underlying's for a derived price;
- * `barTs` is the instrument's own bar, whose volume limits its fills.
+ * `barTs` is the instrument's own bar, whose volume limits its fills. `stats`, when asked for, is
+ * `{ volatility, adv }`: the daily volatility and average daily volume of what it is priced from.
  *
  * @param {{ db: object|null, pg: object, now?: () => Date }} deps DuckDB for bars, Postgres for terms
  */
@@ -53,9 +62,25 @@ export function createQuotes({ db, pg, now = () => new Date() }) {
     return { ...quote, price: Math.max(0.01, round(value)), volatility, greeks }
   }
 
+  async function stats(instrument, instruments) {
+    let source = instrument
+    while (isDerivative(source) && source.underlying) source = instruments.get(source.underlying)
+    const bars = db ? await loadBars(db, source.priceSymbol, { limit: VOLATILITY_BARS }) : []
+    const annual = instrument.impliedVol ?? realisedVolatility(bars.map((b) => b.close))
+    const volumes = bars.slice(-VOLUME_BARS).map((b) => b.volume).filter((v) => v > 0)
+    return {
+      volatility: annual == null ? null : annual / Math.sqrt(TRADING_DAYS),
+      adv: volumes.length === 0 ? null : volumes.reduce((a, b) => a + b, 0) / volumes.length,
+    }
+  }
+
   return {
-    /** Quotes for the symbols that are known instruments, keyed by symbol. */
-    async get(symbols) {
+    /**
+     * Quotes for the symbols that are known instruments, keyed by symbol.
+     * @param {string[]} symbols
+     * @param {{ statsFor?: string }} [options] the symbol about to trade, whose quote also gets `stats`
+     */
+    async get(symbols, { statsFor = null } = {}) {
       const wanted = [...new Set(symbols)]
       if (!pg || wanted.length === 0) return new Map()
       const instruments = await findInstruments(pg, wanted)
@@ -66,7 +91,9 @@ export function createQuotes({ db, pg, now = () => new Date() }) {
         for (const [symbol, instrument] of await findInstruments(pg, missing)) instruments.set(symbol, instrument)
       }
       const known = wanted.filter((s) => instruments.has(s))
-      return new Map(await Promise.all(known.map(async (s) => [s, await price(instruments.get(s), instruments)])))
+      const found = new Map(await Promise.all(known.map(async (s) => [s, await price(instruments.get(s), instruments)])))
+      if (found.has(statsFor)) found.get(statsFor).stats = await stats(instruments.get(statsFor), instruments)
+      return found
     },
   }
 }

@@ -51,7 +51,7 @@ describe('Smart Order Router & TCA', () => {
     const order = { id: 'ord-sor-1', clientOrderId: 'cl-1', symbol: 'MSFT', side: 'BUY', quantity: 600 }
     const slices = generateExecutionSchedule(order, { algo: 'TWAP', slices: 3 })
 
-    const fills = await simulateVenueExecution(order, slices, 400.0, { eventBus: bus })
+    const fills = await simulateVenueExecution(order, slices, { price: 400 }, { eventBus: bus })
 
     expect(fills.length).toBe(3)
     expect(fills[0].symbol).toBe('MSFT')
@@ -97,23 +97,37 @@ describe('Smart Order Router & TCA', () => {
     expect(counts.LIT_NYSE).toBeGreaterThan(0)
   })
 
-  it('fills the same order at the same prices on every run', async () => {
+  it('fills the same order at the same prices when it is replayed at the same time', async () => {
+    const now = () => new Date('2026-01-05T15:00:00Z')
     const order = { id: 'ord-repeat', clientOrderId: 'c', accountId: 'A', symbol: 'MSFT', side: 'BUY', quantity: 600 }
     const slices = generateExecutionSchedule(order, { algo: 'TWAP', slices: 3 })
-    const a = await simulateVenueExecution(order, slices, 400)
-    const b = await simulateVenueExecution(order, slices, 400)
-    expect(a.map((f) => [f.price, f.venue])).toEqual(b.map((f) => [f.price, f.venue]))
+    const a = await simulateVenueExecution(order, slices, { price: 400 }, { now })
+    const b = await simulateVenueExecution(order, slices, { price: 400 }, { now })
+    const terms = (fills) => fills.map((f) => [f.price, f.bid, f.ask, f.venue])
+    expect(terms(a)).toEqual(terms(b))
+    expect(a[0].quoteSource).toBe('synthetic')
     expect(new Set([...a, ...b].map((f) => f.venueExecId)).size).toBe(6)
   })
 
   it('never fills a limit order through its limit', async () => {
-    const random = () => 0.999 // pushes every fill to the top of the band
     const buy = { id: 'b', symbol: 'X', side: 'BUY', quantity: 100, limitPrice: 100 }
-    const fills = await simulateVenueExecution(buy, generateExecutionSchedule(buy, { algo: 'TWAP', slices: 2 }), 100, { random })
+    const fills = await simulateVenueExecution(buy, generateExecutionSchedule(buy, { algo: 'TWAP', slices: 2 }), { price: 100 })
     expect(fills.every((f) => f.price <= 100)).toBe(true)
 
     const sell = { id: 's', symbol: 'X', side: 'SELL', quantity: 100, limitPrice: 100 }
-    const low = await simulateVenueExecution(sell, generateExecutionSchedule(sell, { algo: 'TWAP', slices: 2 }), 100, { random: () => 0 })
+    const low = await simulateVenueExecution(sell, generateExecutionSchedule(sell, { algo: 'TWAP', slices: 2 }), { price: 100 })
     expect(low.every((f) => f.price >= 100)).toBe(true)
+  })
+
+  it('fills buys from the ask and sells from the bid, and charges a larger order more per share', async () => {
+    const now = () => new Date('2026-01-05T15:00:00Z')
+    const average = async (side, quantity) => {
+      const order = { id: 'o', symbol: 'X', side, quantity }
+      const fills = await simulateVenueExecution(order, generateExecutionSchedule(order), { price: 100 }, { now })
+      expect(fills.every((f) => (side === 'BUY' ? f.price >= f.ask : f.price <= f.bid))).toBe(true)
+      return fills.reduce((sum, f) => sum + f.price * f.quantity, 0) / quantity
+    }
+    expect(await average('BUY', 500_000)).toBeGreaterThan(await average('BUY', 500))
+    expect(await average('SELL', 500_000)).toBeLessThan(await average('SELL', 500))
   })
 })
