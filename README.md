@@ -871,13 +871,7 @@ compose network, and Docker Desktop still lets a container reach a host port bou
 (which is how Prometheus scrapes it). On Linux, a container cannot reach a `127.0.0.1`-bound
 host port through `host-gateway`: run the backend with `npm run dev` to monitor it there.
 
-To keep ticks in QuestDB rather than DuckDB, add a `QUESTDB_PASSWORD` and the optional file that runs it:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.questdb.yml up --build
-```
-
-Four services without it: `postgres`, `kafka`, `backend`, `frontend`. The backend `depends_on` Postgres and Kafka with
+Four services: `postgres`, `kafka`, `backend`, `frontend`. The backend `depends_on` Postgres and Kafka with
 `condition: service_healthy` rather than `service_started`, because it migrates on boot and so
 needs a database that *accepts connections*, not merely a container that exists — and the
 healthcheck is `pg_isready -U … -d …` rather than bare `pg_isready`, which returns true while
@@ -904,6 +898,44 @@ The frontend image is nginx serving the built bundle — no Node, no source. Vit
 `VITE_*` at build time, so the API base URL and key are **build args**, not runtime
 environment. nginx falls back to `index.html` so a refresh on `/portfolio` loads the app
 instead of 404ing, and hashed assets are cached hard while `index.html` never is.
+
+### Keeping ticks in QuestDB (optional)
+
+The quotes and fills that the cost of trading is measured from are kept in DuckDB, which needs no
+setup. [QuestDB](https://questdb.com), a free database server for time-ordered data, can hold them
+instead. The figures are the same; it is here to show the store can be swapped. It takes about 650 MB of
+memory. Everything else, bars included, stays where it was.
+
+**With the whole stack in Docker**, set a `QUESTDB_PASSWORD` of letters and digits beside the other two
+and add the second file:
+
+```bash
+API_KEY=$(openssl rand -hex 24) POSTGRES_PASSWORD=$(openssl rand -hex 16) \
+  QUESTDB_PASSWORD=$(openssl rand -hex 16) \
+  docker compose -f docker-compose.yml -f docker-compose.questdb.yml up --build
+```
+
+If the stack has run before, use the `POSTGRES_PASSWORD` it was first given: Postgres keeps that one.
+
+**With the backend under `npm run dev`**, run QuestDB alone:
+
+```bash
+docker run -d --name stp-questdb -p 127.0.0.1:8812:8812 -v stp-questdb:/var/lib/questdb \
+  -e QDB_PG_USER=stp -e QDB_PG_PASSWORD=stp -e QDB_TELEMETRY_ENABLED=false -e QDB_HTTP_ENABLED=false \
+  questdb/questdb:10.4.0
+# then in backend/.env, beside DATABASE_URL, and restart the backend:
+#   TICK_STORE=questdb
+#   QUESTDB_URL=postgres://stp:stp@localhost:8812/qdb
+```
+
+The backend creates the tables and copies every fill from Postgres, at startup and as they happen. To
+check it, open a filled order on the **Order Blotter**: its cost panel is read from QuestDB. QuestDB can
+take half a minute to start. Until it does the panel says costs are unavailable, and orders fill and
+settle as usual.
+
+To go back, set `TICK_STORE=duckdb`, or leave out the second file and add `--remove-orphans`. There is
+nothing to move across, since each store is filled again from Postgres. If something goes wrong, see
+[TickStoreUnavailable](docs/runbook.md#tickstoreunavailable) in the runbook.
 
 ### Monitoring stack (Docker)
 

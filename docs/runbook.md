@@ -1,7 +1,7 @@
 # Runbook
 
-One section per alert in `monitoring/prometheus/alerts.yml`, plus a section for a failure that
-`/api/ready` surfaces before any alert does. Each answers the same three
+One section per alert in `monitoring/prometheus/alerts.yml`, plus two for failures
+that no alert covers: StoreUnavailable and TickStoreUnavailable. Each answers the same three
 questions in the same order, because that is the order the person paged actually needs them:
 **what is happening**, **how to confirm it**, **what to do**.
 
@@ -88,6 +88,46 @@ shows as a nonzero total plus a climbing `stp_pg_pool_waiting`.
    to restore that file and add a new migration, never to edit it back into agreement.
 4. `store: "duckdb"`: almost always a second process holding the file's exclusive lock. See
    *Running on a different port* in the README.
+
+## TickStoreUnavailable
+
+**No alert rule fires for this**, on purpose: nothing about an order depends on it. The exception is
+HighErrorRate, if enough people are looking at costs while it is down.
+
+**What is happening.** The cost panel on the Order Blotter says costs are unavailable, and
+`/api/orders/{id}/cost` answers 503. Orders still fill and settle, and `/api/ready` stays 200, because the
+tick store holds only copies of what is in Postgres. A cost marked `pending` is not this: its
+fills are still being copied, which takes a minute at most.
+
+**Confirm.** Open the order's costs once more, then read why from the log. The second command shows whether
+fills are failing to copy too, which is retried every minute; for a suspended table (step 4) they are not:
+```bash
+docker logs stp-backend --since 15m | jq 'select(.err.cause and (.path // "" | endswith("/cost"))) | .err.cause.message'
+docker logs stp-backend --since 15m | jq 'select(.msg | startswith("tick store not updated")) | .err.message'
+```
+`TICK_STORE` says which store it is. With `duckdb`, the default, it is the same file as the bars: see
+StoreUnavailable. The rest of this section is for `questdb`.
+
+**Do.**
+1. `docker ps -a --filter name=stp-questdb`. Stopped: `docker start stp-questdb`. Do not use `docker compose
+   up` without `-f docker-compose.questdb.yml`: that switches the backend back to DuckDB.
+2. Running, but only just started: it can need half a minute. `docker logs stp-questdb` says
+   `pg-server listening` once it takes connections. Its own health port answers sooner, so is no guide.
+3. `invalid username/password` in the backend log: the password in `QUESTDB_URL` is not the
+   `QDB_PG_PASSWORD` QuestDB was started with.
+4. Running, but the reason is `table is suspended`: QuestDB stops applying writes to a table
+   after an error such as a full disk. Ask it why, fix that,
+   and resume the table named. `QUESTDB_PASSWORD` is the one it was started with:
+   ```bash
+   docker exec stp-postgres psql "postgres://stp:$QUESTDB_PASSWORD@questdb:8812/qdb" \
+     -c "SELECT name, suspended, errorMessage FROM wal_tables()"
+   # and then, in place of the SELECT:  ALTER TABLE tick_fills RESUME WAL
+   ```
+5. If its data is damaged, drop `tick_quotes` and `tick_fills` the same way and restart the backend. Nothing
+   is lost: a start copies every fill from Postgres again. Only a start does, so do not skip it.
+
+**Afterwards.** Nothing to do. The backend connects again by itself, and within a minute has copied the fills
+it missed.
 
 ## HighErrorRate
 

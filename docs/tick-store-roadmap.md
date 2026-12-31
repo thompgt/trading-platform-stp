@@ -1,7 +1,7 @@
 # Roadmap: adding QuestDB as an optional tick store
 
 Written 2026-12-30 for KDB+/q, and changed to QuestDB on 2026-12-31 ([why](#why-questdb-and-not-kdb)).
-**Phases A to F are built; G, the documentation, is not finished.** This extends
+**All phases are built.** This extends
 [t0-production-roadmap.md](t0-production-roadmap.md); its phases are lettered so they are not
 confused with that document's.
 
@@ -171,10 +171,10 @@ The tests break the connection both ways, stuck and gone, and orders still settl
 are inserted 100 rows at a time, because the first statement of 500 took over two seconds. If QuestDB's
 data is deleted while the backend runs, restart the backend: only a start copies every fill again.
 
-### Phase G — Document it *(S)*
+### Phase G — Document it *(S)* — done
 
-- [ ] README setup steps.
-- [ ] A runbook entry for "tick store unavailable".
+- [x] README setup steps.
+- [x] A runbook entry for "tick store unavailable".
 
 ---
 
