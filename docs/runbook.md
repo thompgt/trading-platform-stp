@@ -3,7 +3,8 @@
 One section per alert in `monitoring/prometheus/alerts.yml`, plus two for failures
 that no alert covers: StoreUnavailable and TickStoreUnavailable. Each answers the same three
 questions in the same order, because that is the order the person paged actually needs them:
-**what is happening**, **how to confirm it**, **what to do**.
+**what is happening**, **how to confirm it**, **what to do**. [Restoring a backup](#restoring-a-backup)
+is a procedure rather than an alert.
 
 The rule for this file: if an alert fires and the responder still has to think from first
 principles, the section is wrong and should be rewritten after the incident.
@@ -88,6 +89,38 @@ shows as a nonzero total plus a climbing `stp_pg_pool_waiting`.
    to restore that file and add a new migration, never to edit it back into agreement.
 4. `store: "duckdb"`: almost always a second process holding the file's exclusive lock. See
    *Running on a different port* in the README.
+
+## Restoring a backup
+
+**When.** Postgres has lost or damaged data: the volume is gone, or something changed rows it should not
+have. If it is only unreachable, see StoreUnavailable; nothing needs restoring.
+
+**Know first.** Everything after the backup is lost, so check the time in its file name. A restore writes
+to a new database and leaves the old one as it is, so it can be tried, and undone, without risk.
+
+**Do.** With Docker Compose, from `backend/`. Everything else is the same with `--container stp-pg`:
+1. Stop the backend, so nothing is added to the old database: `docker stop stp-backend`.
+2. The volume is gone or Postgres does not start: get an empty Postgres running first, with
+   `docker compose up -d postgres`.
+3. Restore the newest backup into a new database. It compares every table with what was backed up, and removes
+   the new database again if anything differs:
+   ```bash
+   DATABASE_URL=postgres://stp:$POSTGRES_PASSWORD@localhost:5432/stp \
+     npm run restore -- data/backups/<newest>.dump --to stp_restored --container stp-postgres
+   ```
+4. Start the stack with `POSTGRES_DB=stp_restored` beside the other variables, now and from then on. With
+   `npm run dev`, change the name at the end of `DATABASE_URL` instead.
+5. Open the Portfolio page and run the daily close. It reconciles positions, lots and cash, and raises a
+   break if they disagree.
+
+**If it fails.** `The restored data is not what was backed up` or `pg_restore failed`: that file is damaged, so
+use the one before it. `pg_restore: unsupported version`: the tools are older than the ones that made the
+backup, so use `--container`.
+
+**Afterwards.** Orders open at the time of the backup are open again: cancel any you no longer want. With
+Kafka, events published since the backup are still on the topics, but Postgres decides what happens, so they do
+nothing. Drop the old database once you are sure. A backup interrupted half-way can leave a database called
+`stp_restore_check_…`, which can be dropped at any time.
 
 ## TickStoreUnavailable
 

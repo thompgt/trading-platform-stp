@@ -1,4 +1,4 @@
-import { get, patch, post, put } from './client.js'
+import { del, download, get, patch, post, put } from './client.js'
 
 export const getMetricsSummary = () => get('/metrics/summary')
 
@@ -49,6 +49,11 @@ export const getOrderCost = (id) => get(`/orders/${id}/cost`)
 export const getTradingStatus = () => get('/trading')
 export const haltTrading = (reason) => post('/trading/halt', { reason })
 export const resumeTrading = () => post('/trading/resume')
+export const previewOrder = (order) => post('/orders/preview', order)
+export const exportOrders = (filters) => download(withQuery('/orders/export.csv', filters), 'orders.csv')
+export const getRestrictions = () => get('/trading/restrictions')
+export const restrictSymbol = (symbol, reason) => post('/trading/restrictions', { symbol, reason })
+export const liftRestriction = (symbol) => del(`/trading/restrictions/${encodeURIComponent(symbol)}`)
 export const listOrders = (filters) => get(withQuery('/orders', filters))
 
 export const getAccount = (id) => get(`/accounts/${id}`)

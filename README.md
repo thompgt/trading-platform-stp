@@ -68,7 +68,8 @@ README describes what is actually built and running.
   amend, partial fills, `DAY` / `IOC` / `FOK` / `GTC` orders and market hours, with every change
   recorded in an append-only audit trail
 - **Pre-trade risk** as a pure function (`orders/preTradeRisk.js`): buying power, short selling,
-  concentration, price limits and stale prices, plus a **kill switch** that cancels every open order
+  concentration, price limits, order size and stale prices, plus a **kill switch** that cancels every open order,
+  a restricted list and a check for orders sent twice
 - Concurrency control in Postgres: row locks, advisory locks and a version column, with
   idempotency keys so a retried request cannot create a second order
 - **Derivatives** (`backend/src/instruments/`): Black-Scholes prices and Greeks for options, and
@@ -290,13 +291,14 @@ pool. The core tables:
 |---|---|---|
 | `orders` | the current state of every order | a `version` column for optimistic concurrency, so two concurrent amendments cannot silently overwrite each other; `CHECK ((order_type = 'LIMIT') = (limit_price IS NOT NULL))` makes "limit order with no price" unrepresentable |
 | `executions` | fills, one row per venue execution | `UNIQUE (venue, venue_exec_id)` — a replayed fill feed cannot double-book. Append-only: a bad fill is corrected with a bust record, never an edit |
-| `order_events` | append-only audit trail | nothing in the app ever issues `UPDATE` or `DELETE` here. Replaying it in sequence reproduces an order's history exactly, which is what makes a lifecycle timeline — and a regulator-shaped review — possible |
+| `order_events` | append-only audit trail | the database refuses `UPDATE`, `DELETE` and `TRUNCATE` here and on `executions`, whoever asks; only someone with owner rights on the database could switch that off. Replaying it in sequence reproduces an order's history exactly, which is what makes a lifecycle timeline — and a regulator-shaped review — possible |
 | `idempotency_keys` | submitted-order dedupe | stores the original *response body*, not just the fact of the key, because a retry after the first request completed must return the same body. The request hash catches the same key sent with a different body, which is a client bug worth failing on |
 | `instruments` | what can be traded: equities, ETFs, options, futures, forwards, CFDs | an order for a symbol that is not here is refused, so a typo cannot become a position |
 | `tax_lots`, `lot_closures` | each purchase, and each sale against it | sales take the oldest lot first unless the order names lots; the gains report is built from these |
 | `portfolio_snapshots`, `reconciliations`, `daily_runs` | one row per account per day; one row per daily close | written by the daily close |
 | `ai_interactions` | every question put to the model, with its answer | append-only |
 | `trading_halts` | each use of the kill switch: why, when, and when trading resumed | at most one is in force |
+| `symbol_restrictions` | the restricted list: symbol, why, and when it was lifted | at most one is in force per symbol |
 | `schema_migrations` | applied version, name, checksum | written by the migration runner |
 
 Types are chosen so money and quantity cannot drift: prices are `BIGINT` in ten-thousandths of
@@ -367,8 +369,8 @@ trading-platform-stp/
 │     │  ├─ analytics.js          GET /signals (bounded lookback, memoized) · GET /indicators/:symbol
 │     │  ├─ strategy.js           POST /generate            (Groq)
 │     │  ├─ copilot.js            POST /ask                 (Groq)
-│     │  ├─ orders.js             submit · list · cancel · amend
-│     │  ├─ trading.js            kill switch · market status
+│     │  ├─ orders.js             preview · submit · list · CSV export · cancel · amend
+│     │  ├─ trading.js            kill switch · restricted list · market status
 │     │  ├─ accounts.js           value, P&L, performance, transfers, lots, gains, reconciliations
 │     │  ├─ instruments.js        list · quote with Greeks · add a derivative contract
 │     │  ├─ ai.js                 the record of AI questions and answers
@@ -391,7 +393,8 @@ trading-platform-stp/
 │     │                           ledger.js (double-entry) · calendar.js (T+1 NYSE) · matching.js
 │     │                           enrichment.js · settlement.js (DVP) · positions.js
 │     │                           reconciliation.js · report.js · pdf.js · staticData.js
-│     ├─ orders/                  pre-trade risk · order changes · kill switch
+│     ├─ orders/                  pre-trade risk · preview · order changes · kill switch · restricted list
+│     ├─ backup/                  Postgres backups, each test-restored
 │     ├─ instruments/             instrument master · option and futures pricing · margin
 │     ├─ books/                   lots, booking, funding, corporate actions, returns, gains, reconcile
 │     ├─ daily/dailyRun.js        the daily close and its scheduler
@@ -621,6 +624,10 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | backend env | — | OTLP/HTTP address traces are sent to; unset, nothing is traced |
 | `PG_POOL_MAX` | backend env | `10` | Postgres pool size |
 | `PAPER_STARTING_CASH` | backend env | `1000000` | Opening deposit posted once to a new account, in whole dollars. Changing it later does not affect existing accounts: use a deposit |
+| `MAX_ORDER_VALUE` | backend env | `500000` | Most one order may be worth, in dollars; a contract counts at the full value it controls. `0` is no limit |
+| `MAX_ORDERS_PER_MINUTE` | backend env | `30` | Most orders an account may send in a minute. `0` is no limit |
+| `BACKUP_DIR` | `backend/.env` | `./data/backups` | Where `npm run backup` keeps backups |
+| `BACKUP_CONTAINER` | `backend/.env` | — | Docker container Postgres runs in, whose own tools are then used for backups |
 | `FILL_PARTICIPATION_PCT` | backend env | `10` | Most of a bar's volume that orders may fill |
 | `MARKET_HOURS` | backend env | `true` | Fill orders only while their market is open. `false` fills at any hour |
 | `DAILY_CLOSE` | backend env | `true` | Run the daily close after the market closes. It downloads prices from Yahoo |
@@ -637,6 +644,7 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `STP_API_URL` | `pipelines/.env` | port 4000 on this machine | Backend the Dagster project calls |
 | `DAGSTER_PORT` | `pipelines/.env` | `3005` | Port of the Dagster UI |
 | `TEST_DATABASE_URL` | shell | — | Postgres the `npm run test:db` suites may create throwaway databases on |
+| `TEST_PG_CONTAINER` | shell | — | Container behind `TEST_DATABASE_URL`; the backup test is skipped when unset |
 | `TEST_QUESTDB_URL` | shell | — | QuestDB the tick store tests may create tables on; skipped when unset |
 | `VITE_API_BASE_URL` | `frontend/.env` | `http://localhost:4000/api` | API base the SPA calls |
 | `VITE_API_KEY` | `frontend/.env` | — | Must match the backend's `API_KEY` |
@@ -672,6 +680,37 @@ SELECT dt, ledger_code, sum(debit_cents - credit_cents) / 100.0 AS net
   FROM read_parquet('data/archive/journal_lines/*/*.parquet', hive_partitioning = true)
  GROUP BY ALL ORDER BY ALL;
 ```
+
+### Backups
+
+Postgres holds everything that cannot be downloaded again: orders, the ledger, positions and the AI
+record. `npm run backup` (in `backend/`) saves it to `data/backups/`, then **restores that copy into a
+scratch database and compares every table** with the original. A backup that does not match is deleted
+and the command fails, so any file it leaves has already been restored once. Trading can go on
+meanwhile.
+
+It needs `pg_dump` 17 or later, or the name of the container Postgres runs in, and a database user that may
+create databases (the ones in this README may):
+
+```bash
+cd backend
+npm run backup -- --container stp-pg          # the Postgres from "Backend" above
+npm run backup -- --container stp-postgres    # the one in docker-compose.yml, with DATABASE_URL set to it
+```
+
+The newest 14 are kept (`--keep`). They hold every account and are not encrypted. By default they are on
+the same disk as the database, which does not help if that disk fails: point `BACKUP_DIR` at another
+drive or a synced folder. Nothing runs this for you; schedule it with Task Scheduler or cron.
+
+To restore, name a new database. Existing ones are never written to, and the result is compared again:
+
+```bash
+npm run restore -- data/backups/stp-20260105T210000Z.dump --to stp_restored --container stp-pg
+```
+
+Then put `stp_restored` at the end of `DATABASE_URL`, or in `POSTGRES_DB` for Docker Compose, and restart the
+backend. Keep the `.json` beside the `.dump`: it says what the backup must contain. The
+[runbook](docs/runbook.md#restoring-a-backup) has the whole procedure.
 
 ### API description
 
@@ -996,12 +1035,13 @@ cd pipelines && uv run ruff check && uv run pytest
 
 The SQL in the order domain can only be checked against a real database, so those suites live
 in `backend/test/db/`, run against a throwaway Postgres, and are **skipped unless
-`TEST_DATABASE_URL` is set**. CI runs only the tick store's (`ticks.db.test.js`), so run them locally before merging a change
-to SQL, orders or the ledger:
+`TEST_DATABASE_URL` is set**. CI runs only the tick store, order safety, order
+history and backup ones, so run them locally before merging a change to SQL, orders or the ledger:
 
 ```bash
 docker run -d --name stp-pg-test -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine
-cd backend && TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres npm run test:db
+cd backend && TEST_PG_CONTAINER=stp-pg-test \
+  TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres npm run test:db
 ```
 
 The QuestDB tick store is tested against a real server in the same way, in CI too. Its own health port is no
@@ -1024,7 +1064,8 @@ cd backend && TEST_KAFKA_BROKERS=localhost:19092 npx vitest run test/events/kafk
 
 `.github/workflows/ci.yml` runs on every pull request, in four parallel jobs.
 **Backend** and **frontend** run lint (oxlint) and unit tests on Node 22; **pipelines** runs ruff and
-pytest on Python 3.12; **tick store** runs its tests on DuckDB and on real QuestDB and Postgres containers.
+pytest on Python 3.12; **tick store** runs its tests on DuckDB and on real QuestDB and Postgres containers, and
+with the same Postgres tests order limits, the order history and a backup and restore.
 The backend unit tests need no
 `GROQ_API_KEY` and no network — Groq is mocked and DuckDB runs in-memory — so a test that
 reaches for a real key or a real upstream fails the build rather than passing quietly. That is
@@ -1151,7 +1192,7 @@ How the cost of trading is measured, and why QuestDB is an optional store for it
 - **Orders run straight through to settlement.** `POST /api/orders` validates an
   order, runs it through pre-trade risk (buying power net of working buys and margin, no short
   selling of shares, concentration across all holdings, a limit price no more than 10% through the
-  market, or 50% for options, and a price at most one session behind; an order that only reduces a position is not stopped by concentration) and records
+  market, or 50% for options, a price at most one session behind, and at most `MAX_ORDER_VALUE` per order; an order that only reduces a position is not stopped by concentration) and records
   `NEW → PENDING_RISK → WORKING` or `REJECTED` in `order_events` and the outbox, in one
   transaction. Retries are idempotent (`Idempotency-Key`, or the account's `clientOrderId`).
   `GET /api/orders`, `/api/orders/:id`, `/api/orders/:id/events` and `/api/orders/:id/cost` read it back, and
@@ -1177,6 +1218,15 @@ How the cost of trading is measured, and why QuestDB is an optional store for it
   futures and currencies nearly around the clock on weekdays, crypto always (`MARKET_HOURS=false` turns this off).
   `POST /api/trading/halt`, or **Stop all trading** on the Order Blotter, is the kill switch: it cancels
   every open order and refuses new ones until `POST /api/trading/resume`.
+  `POST /api/orders/preview`, or **Preview** on the ticket, runs the same checks without placing anything and
+  gives the likely cost, fees, buying power held and resulting position. An order with the same terms as
+  one from the last five minutes is refused with 409 `possible_duplicate` until it is sent again with
+  `allowDuplicate: true` (**Send it anyway**). More than `MAX_ORDERS_PER_MINUTE` get a 429 and are not
+  recorded. Changing an order does not count towards that. `/api/trading/restrictions` is the
+  restricted list: in those symbols, and in contracts on them, orders may only reduce a position. Orders
+  already open are left alone, so cancel them if you want them gone.
+  `GET /api/orders` filters by symbol, side, status and New York day, and `/api/orders/export.csv` downloads what
+  matches, up to 50,000 orders.
   `POST /api/orders/:id/cancel` cancels what is unfilled; `PATCH /api/orders/:id` changes quantity
   or limit price after the same risk checks. A fill the
   account cannot deliver on raises a break; approve it, fix the cause, then

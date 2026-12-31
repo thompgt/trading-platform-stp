@@ -185,7 +185,7 @@ describeDb.each(QUESTDB_URL ? ['duckdb', 'questdb'] : ['duckdb'])('tick writer, 
       for (const failure of ['freeze', 'cut']) {
         server[failure]()
         const res = await request(live).post('/api/orders').send({
-          clientOrderId: randomUUID(), accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY', orderType: 'MARKET', quantity: 1000,
+          clientOrderId: randomUUID(), allowDuplicate: true, accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY', orderType: 'MARKET', quantity: 1000,
         }).expect(201)
         orders.push(res.body.order.id)
         await expect.poll(() => settled(res.body.order.id), { timeout: 10_000 }).toBe(1000)

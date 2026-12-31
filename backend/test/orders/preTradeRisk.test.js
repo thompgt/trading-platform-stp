@@ -43,6 +43,28 @@ describe('evaluatePreTrade', () => {
     expect(reasons({ symbol: call.symbol, instrument: call, stalePriceDate: '2025-10-01', underlyingPrice: 150 })).toMatch(/latest AAPL price/)
   })
 
+  it('refuses an order over the most one may be worth, judging an amended order whole', () => {
+    expect(judge({ maxOrderCents: 1_500_000 }).decision).toBe('ACCEPT')
+    expect(reasons({ maxOrderCents: 1_499_999 })).toMatch(/worth \$15000\.00 and the most allowed is \$14999\.99/)
+    expect(reasons({ maxOrderCents: 1_500_000, orderQuantity: 101 })).toMatch(/worth \$15150\.00/)
+    expect(judge({ maxOrderCents: 0 }).decision).toBe('ACCEPT')
+    // A contract counts at what it controls: one future at 5,000 with 50 units each is $250,000.
+    expect(reasons({ symbol: 'ESH26', instrument: future, quantity: 1, limitPrice: null, marketPrice: 5000, maxOrderCents: 20_000_000 })).toMatch(/\$250000\.00/)
+  })
+
+  it('lets a restricted symbol be sold off but not bought, or bought past flat', () => {
+    const restriction = { symbol: 'AAPL', reason: 'too risky' }
+    expect(reasons({ restriction })).toMatch(/AAPL is on your restricted list \(too risky\)/)
+    expect(judge({ restriction, side: 'SELL', position: { ...flat, quantity: 100 } }).decision).toBe('ACCEPT')
+    const written = { restriction, symbol: call.symbol, instrument: call, limitPrice: 5, marketPrice: 5, underlyingPrice: 150, position: { ...flat, quantity: -2, marginCents: 700_000 } }
+    expect(judge({ ...written, quantity: 2 }).decision).toBe('ACCEPT')
+    expect(reasons({ ...written, quantity: 3 })).toMatch(/restricted list/)
+  })
+
+  it('says where the order would leave the position', () => {
+    expect(judge({ position: { ...flat, quantity: 50, pendingBuy: 25 } })).toMatchObject({ positionAfter: 175, concentrationAfter: 0.02625 })
+  })
+
   describe('price collar', () => {
     it('refuses a limit more than 10% through the market, on the side that would hurt', () => {
       expect(judge({ limitPrice: 165 }).decision).toBe('ACCEPT')

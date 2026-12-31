@@ -139,6 +139,7 @@ const app = createApp(db, {
   logger,
   pg,
   quotes,
+  orderLimits: config.orderLimits,
   benchmark: config.benchmark,
   scheduler,
   eventBus,

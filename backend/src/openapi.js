@@ -73,6 +73,21 @@ const schemas = {
     id: text, reason: text, haltedBy: text, haltedAt: time, cancelledOrders: { type: 'integer' },
     resumedBy: nullable('string'), resumedAt: { type: ['string', 'null'], format: 'date-time' },
   }),
+  Restriction: object({ symbol: text, reason: text, restrictedBy: text, restrictedAt: time }),
+  OrderPreview: object({
+    decision: { enum: ['ACCEPT', 'REJECT'] }, reasons: { type: 'array', items: text }, warnings: { type: 'array', items: text },
+    estimate: {
+      type: ['object', 'null'],
+      description: 'In dollars, at the worst price the order should see; null when there is no price to work from',
+      properties: {
+        marketPrice: num, price: num, marketable: { type: 'boolean', description: 'The price would let it trade now' },
+        value: num, spreadAndImpact: num, commission: num, regulatoryFees: num, buyingPower: num, buyingPowerHeld: num,
+        positionBefore: num, positionAfter: { ...num, description: 'Once this and the account\'s other orders the same way have filled' },
+        concentrationAfter: nullable('number'),
+      },
+    },
+    marketOpen: nullable('boolean'), nextOpen: { type: ['string', 'null'], format: 'date-time' },
+  }),
   Account: object({ id: text, name: text, settlementDays: { enum: [0, 1] } }),
   Break: object({
     id: text, breakType: text, reportedBy: text, executionId: text, diagnosis: { type: 'object' },
@@ -113,12 +128,19 @@ export const OPERATIONS = [
   ['get', '/api/analytics/indicators/{symbol}', 'Market data', 'Indicator series aligned to the bars', { query: range }],
 
   ['post', '/api/orders', 'Orders', 'Submit an order; it is risk-checked, filled and settled without further calls', {
-    body: requests.createOrderBody, status: 201, ok: orderResult, errors: [400, 409, 422, 503],
+    body: requests.createOrderBody, status: 201, ok: orderResult, errors: [400, 409, 422, 429, 503],
     query: [{ name: 'Idempotency-Key', in: 'header', schema: { type: 'string', maxLength: 200 }, description: 'Resending the same key and body returns the first response. Defaults to the account and clientOrderId.' }],
   }],
   ['get', '/api/orders', 'Orders', 'List orders, newest first', {
     query: Object.entries(orderFilters).map(([name, schema]) => query(name, schema)),
     ok: object({ orders: list('Order'), total: num, limit: num, offset: num }), errors: [400, 503],
+  }],
+  ['post', '/api/orders/preview', 'Orders', 'What an order would cost and whether it would be accepted, without placing it', {
+    body: requests.previewOrderBody, ok: ref('OrderPreview'), errors: [400, 422, 503],
+  }],
+  ['get', '/api/orders/export.csv', 'Orders', 'Every order the filters match, as CSV; refused above 50,000', {
+    query: Object.entries(jsonSchema(requests.exportOrdersQuery).properties).map(([name, schema]) => query(name, schema)),
+    type: 'text/csv', errors: [400, 422, 503],
   }],
   ['get', '/api/orders/{id}', 'Orders', 'One order', { ok: object({ order: ref('Order') }), errors: [400, 404, 503] }],
   ['patch', '/api/orders/{id}', 'Orders', 'Amend an open order\'s quantity, limit price or both', { body: requests.amendOrderBody, ok: orderResult, errors: [400, 404, 409, 422, 503] }],
@@ -137,6 +159,9 @@ export const OPERATIONS = [
   }],
   ['post', '/api/trading/halt', 'Orders', 'Kill switch: cancel every open order and refuse new ones', { body: requests.haltTradingBody, ok: object({ halt: ref('TradingHalt') }), errors: [400, 503] }],
   ['post', '/api/trading/resume', 'Orders', 'Accept orders again', { ok: object({ halt: ref('TradingHalt') }), errors: [409, 503] }],
+  ['get', '/api/trading/restrictions', 'Orders', 'The restricted list: symbols in which orders may only reduce a position', { ok: object({ restrictions: list('Restriction') }), errors: [503] }],
+  ['post', '/api/trading/restrictions', 'Orders', 'Restrict a symbol, and contracts written on it. Orders already open stay open', { body: requests.restrictSymbolBody, status: 201, ok: object({ restriction: ref('Restriction') }), errors: [400, 409, 503] }],
+  ['delete', '/api/trading/restrictions/{symbol}', 'Orders', 'Lift a restriction', { ok: object({ lifted: text }), errors: [400, 404, 503] }],
   ['get', '/api/instruments', 'Instruments', 'Everything that can be traded or priced', {
     query: Object.entries(jsonSchema(requests.listInstrumentsQuery).properties).map(([name, schema]) => query(name, schema)),
     ok: object({ instruments: list('Instrument') }), errors: [400, 503],

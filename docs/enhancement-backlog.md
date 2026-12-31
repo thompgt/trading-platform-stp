@@ -47,10 +47,10 @@ added at the same time.
 | 15 | ✅ Concentration should count all holdings | Uses only cash plus the one stock | 1 | S |
 | 16 | ✅ Kill switch: stop trading, cancel everything | None | 1 | S |
 | 17 | Daily loss limit | None | 1 | M |
-| 18 | Maximum order size and orders per minute | Only a 1-billion-share cap | 1 | S |
+| 18 | ✅ Maximum order size and orders per minute | Only a 1-billion-share cap | 1 | S |
 | 19 | ✅ Reject stale prices | A months-old close is accepted | 1 | S |
 | 20 | Limits stored per account, with history | Hard-coded | 2 | M |
-| 21 | Restricted list and duplicate-order warning | None | 2 | S |
+| 21 | ✅ Restricted list and duplicate-order warning | None | 2 | S |
 
 ## Market data and instruments
 
@@ -112,7 +112,7 @@ added at the same time.
 | 55 | Real login | API key is embedded in the web page | 1 | M |
 | 56 | Approvals tied to a real identity | The caller types any officer name | 2 | M |
 | 57 | Read-only and trading roles | One key does everything | 3 | M |
-| 58 | Tamper-proof order history | The ledger is protected; `order_events` isn't | 1 | S |
+| 58 | ✅ Tamper-proof order history | The ledger is protected; `order_events` isn't | 1 | S |
 | 59 | ✅ Record of AI prompts and answers | Optional in traces, not stored | 2 | S |
 | 60 | Automatic dependency and secret scanning | None | 1 | S |
 
@@ -120,7 +120,7 @@ added at the same time.
 
 | # | Item | Today | Do | Size |
 |---|---|---|---|---|
-| 61 | Backups with a tested restore | None | 1 | S |
+| 61 | ✅ Backups with a tested restore | None | 1 | S |
 | 62 | Alerts that reach you | Rules exist, but nothing sends them | 1 | S |
 | 63 | Clean-up of old events and keys | Tables grow forever | 2 | S |
 | 64 | ✅ Scheduler for daily jobs | None | 1 | M |
@@ -131,9 +131,9 @@ added at the same time.
 
 | # | Item | Today | Do | Size |
 |---|---|---|---|---|
-| 67 | Preview cost and risk before submitting | Shown only after rejection | 1 | S |
+| 67 | ✅ Preview cost and risk before submitting | Shown only after rejection | 1 | S |
 | 68 | Watchlist and price alerts | None | 2 | M |
-| 69 | Blotter filters, paging and CSV export | Latest 200 orders, no filters | 2 | S |
+| 69 | ✅ Blotter filters, paging and CSV export | Latest 200 orders, no filters | 2 | S |
 | 70 | Browser test of the full order flow | None | 1 | M |
 
 ## Left out on purpose

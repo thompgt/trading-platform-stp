@@ -12,6 +12,16 @@ function load(overrides, options = {}) {
   return loadConfig(env(overrides), { defaultOrigins: DEFAULTS, ...options })
 }
 
+describe('order limits', () => {
+  const limits = (env) => loadConfig({ API_KEY: 'k'.repeat(32), ...env }).orderLimits
+  it('has defaults, takes dollars, and refuses nonsense', () => {
+    expect(limits({})).toEqual({ maxOrderCents: 50_000_000, maxPerMinute: 30 })
+    expect(limits({ MAX_ORDER_VALUE: '1000', MAX_ORDERS_PER_MINUTE: '0' })).toEqual({ maxOrderCents: 100_000, maxPerMinute: 0 })
+    expect(() => limits({ MAX_ORDER_VALUE: '-1' })).toThrow(/MAX_ORDER_VALUE/)
+    expect(() => limits({ MAX_ORDERS_PER_MINUTE: 'lots' })).toThrow(/MAX_ORDERS_PER_MINUTE/)
+  })
+})
+
 describe('loadConfig', () => {
   it('applies documented defaults when nothing is set', () => {
     const config = load()

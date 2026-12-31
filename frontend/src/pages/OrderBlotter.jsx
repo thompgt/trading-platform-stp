@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Card, Badge } from '../components/ui.jsx'
 import ExecutionCost from '../components/ExecutionCost.jsx'
+import OrderFilters, { NO_FILTERS } from '../components/OrderFilters.jsx'
+import OrderPreview from '../components/OrderPreview.jsx'
+import RestrictedList from '../components/RestrictedList.jsx'
 import TradingStatus from '../components/TradingStatus.jsx'
 import { get, post, ApiError } from '../api/client.js'
-import { amendOrder, cancelOrder, getLots } from '../api/backend.js'
+import { amendOrder, cancelOrder, exportOrders, getLots, listOrders, previewOrder } from '../api/backend.js'
 import { openEventStream } from '../api/eventStream.js'
 
 /** The account a fresh install trades on (seeded by backend migration 004). */
@@ -26,20 +29,35 @@ const EVENT_LABEL = { ORDER_AMENDED: 'AMENDED', ORDER_AMEND_REJECTED: 'AMEND REF
 
 const STREAM_LABEL = { connecting: 'Connecting…', live: 'Live', reconnecting: 'Reconnecting…' }
 
+const PAGE_SIZE = 50
+/** Events come in bursts, several per order; the list is reloaded once per burst. */
+const RELOAD_MS = 500
+
 /** Newest first; an update replaces the row only if it is not older than what is shown. */
 export function mergeOrder(list, incoming) {
   const index = list.findIndex((o) => o.id === incoming.id)
-  if (index === -1) return [incoming, ...list]
+  if (index === -1) {
+    const older = list.findIndex((o) => !(o.createdAt > incoming.createdAt))
+    return older === -1 ? [...list, incoming] : list.toSpliced(older, 0, incoming)
+  }
   if ((incoming.version ?? 0) < (list[index].version ?? 0)) return list
   const next = [...list]
   next[index] = { ...list[index], ...incoming }
   return next
 }
 
+/** The selected order, brought up to date by a newer copy of itself. */
+const refreshed = (selected, incoming) =>
+  selected && incoming?.id === selected.id && (incoming.version ?? 0) >= (selected.version ?? 0) ? { ...selected, ...incoming } : selected
+
 const price = (value) => (value == null ? 'MKT' : `$${Number(value).toFixed(2)}`)
 
 export default function OrderBlotter() {
   const [orders, setOrders] = useState([])
+  const [total, setTotal] = useState(0)
+  const [filters, setFilters] = useState(NO_FILTERS)
+  const [page, setPage] = useState(0)
+  const [exporting, setExporting] = useState({ busy: false, error: null })
   const [loadState, setLoadState] = useState({ loading: true, error: null })
   const [stream, setStream] = useState('connecting')
   const [selected, setSelected] = useState(null)
@@ -48,9 +66,17 @@ export default function OrderBlotter() {
   // The list is the source of truth; the stream only keeps it current between loads. It is
   // reloaded every time the stream (re)connects, so nothing that happened while it was
   // down is missed.
+  const latest = useRef(0)
   const load = useCallback(async () => {
+    const mine = ++latest.current
     try {
-      const res = await get(`/orders?accountId=${ACCOUNT_ID}&limit=200`)
+      const res = await listOrders({ accountId: ACCOUNT_ID, ...filters, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
+      // The filters or page changed while this was on its way.
+      if (mine !== latest.current) return
+      const count = res.total ?? res.orders?.length ?? 0
+      setTotal(count)
+      // The last page can empty while it is open, when orders stop matching the filters.
+      if (page > 0 && page * PAGE_SIZE >= count) setPage(Math.max(0, Math.ceil(count / PAGE_SIZE) - 1))
       // Server order and rows, except where the stream already delivered a newer version.
       setOrders((list) => {
         const shown = new Map(list.map((o) => [o.id, o]))
@@ -59,32 +85,65 @@ export default function OrderBlotter() {
           return current && (current.version ?? 0) > (o.version ?? 0) ? current : o
         })
       })
+      setSelected((s) => refreshed(s, res.orders?.find((o) => o.id === s?.id)))
       setLoadState({ loading: false, error: null })
     } catch (err) {
-      setLoadState({ loading: false, error: err.message })
+      if (mine === latest.current) setLoadState({ loading: false, error: err.message })
     }
-  }, [])
+  }, [filters, page])
 
   useEffect(() => {
     load()
   }, [load])
 
-  useEffect(
-    () =>
-      openEventStream('/events/stream', {
-        onStatus: (state) => {
-          setStream(state)
-          if (state === 'live') load()
-        },
-        onEvent: (topic, envelope) => {
-          const order = envelope?.payload?.order
-          if (topic === 'orders.events' && order?.accountId === ACCOUNT_ID) {
-            setOrders((list) => mergeOrder(list, order))
-          }
-        },
-      }),
-    [load],
+  // Only the first page of the whole list can take in a new row by itself. Anywhere else, whether
+  // an order belongs is the server's answer, so rows shown are updated and the rest waits for a reload.
+  const whole = page === 0 && filters === NO_FILTERS
+  const show = useCallback(
+    (order) => {
+      setOrders((list) => (whole || list.some((o) => o.id === order.id) ? mergeOrder(list, order).slice(0, PAGE_SIZE) : list))
+      setSelected((s) => refreshed(s, order))
+    },
+    [whole],
   )
+
+  // Kept in a ref so that turning a page does not close and reopen the stream.
+  const live = useRef({})
+  useEffect(() => {
+    live.current = { load, show }
+  }, [load, show])
+  useEffect(() => {
+    let timer = null
+    const close = openEventStream('/events/stream', {
+      onStatus: (state) => {
+        setStream(state)
+        if (state === 'live') live.current.load()
+      },
+      onEvent: (topic, envelope) => {
+        const order = envelope?.payload?.order
+        if (topic !== 'orders.events' || order?.accountId !== ACCOUNT_ID) return
+        live.current.show(order)
+        timer ??= setTimeout(() => {
+          timer = null
+          live.current.load()
+        }, RELOAD_MS)
+      },
+    })
+    return () => {
+      clearTimeout(timer)
+      close()
+    }
+  }, [])
+
+  async function exportCsv() {
+    setExporting({ busy: true, error: null })
+    try {
+      await exportOrders({ accountId: ACCOUNT_ID, ...filters })
+      setExporting({ busy: false, error: null })
+    } catch (err) {
+      setExporting({ busy: false, error: err.message })
+    }
+  }
 
   const selectOrder = useCallback(async (order) => {
     setSelected(order)
@@ -99,14 +158,14 @@ export default function OrderBlotter() {
 
   const onSubmitted = useCallback(
     (order) => {
-      setOrders((list) => mergeOrder(list, order))
+      show(order)
       selectOrder(order)
     },
-    [selectOrder],
+    [selectOrder, show],
   )
 
-  // The row the stream keeps current, not the copy taken when it was clicked.
-  const current = selected && (orders.find((o) => o.id === selected.id) ?? selected)
+  // Kept current by the stream, also while its row is on another page or filtered out.
+  const current = selected
 
   return (
     <div className="page">
@@ -123,11 +182,23 @@ export default function OrderBlotter() {
 
       <OrderTicket onSubmitted={onSubmitted} />
 
+      <RestrictedList />
+
       <Card title="Orders">
+        <OrderFilters
+          applied={filters}
+          onApply={(next) => {
+            setFilters(Object.values(next).some(Boolean) ? next : NO_FILTERS)
+            setPage(0)
+          }}
+          onExport={exportCsv}
+          exporting={exporting.busy}
+        />
+        {exporting.error && <p className="error-banner" role="alert">Could not export: {exporting.error}</p>}
         {loadState.loading && <p className="empty-state">Loading orders…</p>}
         {loadState.error && <p className="error-banner">Could not load orders: {loadState.error}</p>}
         {!loadState.loading && !loadState.error && orders.length === 0 && (
-          <p className="empty-state">No orders yet. Submit one with the ticket above.</p>
+          <p className="empty-state">{filters === NO_FILTERS ? 'No orders yet. Submit one with the ticket above.' : 'No orders match these filters.'}</p>
         )}
         {orders.length > 0 && (
           <table className="data-table">
@@ -170,13 +241,22 @@ export default function OrderBlotter() {
             </tbody>
           </table>
         )}
+        {total > PAGE_SIZE && (
+          <nav className="inline-form" aria-label="Order pages">
+            <button type="button" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>Newer</button>
+            <span className="form-note">
+              {page * PAGE_SIZE + 1}–{Math.min(total, (page + 1) * PAGE_SIZE)} of {total}
+            </span>
+            <button type="button" disabled={(page + 1) * PAGE_SIZE >= total} onClick={() => setPage((p) => p + 1)}>Older</button>
+          </nav>
+        )}
       </Card>
 
-      {current && ['WORKING', 'PARTIALLY_FILLED'].includes(current.status) && (
-        <ChangeOrder key={`${current.id}-${current.version}`} order={current} onChanged={onSubmitted} />
+      {selected && ['WORKING', 'PARTIALLY_FILLED'].includes(selected.status) && (
+        <ChangeOrder key={`${selected.id}-${selected.version}`} order={selected} onChanged={onSubmitted} />
       )}
 
-      {current?.filledQuantity > 0 && <ExecutionCost key={current.id} orderId={current.id} filledQuantity={current.filledQuantity} />}
+      {selected?.filledQuantity > 0 && <ExecutionCost key={selected.id} orderId={selected.id} filledQuantity={selected.filledQuantity} />}
 
       {selected && (
         <Card title={`Lifecycle — ${selected.clientOrderId}`} subtitle="Every state change, from the order_events log">
@@ -255,12 +335,23 @@ function ChangeOrder({ order, onChanged }) {
   )
 }
 
+const IDLE = { submitting: false, previewing: false, error: null, reasons: [], duplicate: false }
+
 function OrderTicket({ onSubmitted }) {
   const [form, setForm] = useState({ symbol: 'AAPL', side: 'BUY', quantity: '100', orderType: 'LIMIT', limitPrice: '', timeInForce: 'DAY' })
   const [lots, setLots] = useState({ open: [], chosen: [], error: null })
-  const [state, setState] = useState({ submitting: false, error: null, reasons: [] })
+  const [state, setState] = useState(IDLE)
+  const [preview, setPreview] = useState(null)
+  // Bumped by every change to the ticket, so an answer about earlier terms is not shown for these.
+  const edition = useRef(0)
+  const changed = () => {
+    edition.current++
+    setPreview(null)
+    setState(IDLE)
+  }
 
   const set = (field) => (e) => {
+    changed()
     setForm((f) => ({ ...f, [field]: e.target.value }))
     if (field === 'symbol' || field === 'side') setLots({ open: [], chosen: [], error: null })
   }
@@ -273,37 +364,70 @@ function OrderTicket({ onSubmitted }) {
       setLots({ open: [], chosen: [], error: err.message })
     }
   }
-  const toggleLot = (id) =>
+  const toggleLot = (id) => {
+    changed()
     setLots((l) => ({ ...l, chosen: l.chosen.includes(id) ? l.chosen.filter((c) => c !== id) : [...l.chosen, id] }))
+  }
 
-  async function submit(e) {
-    e.preventDefault()
-    setState({ submitting: true, error: null, reasons: [] })
+  const terms = () => ({
+    accountId: ACCOUNT_ID,
+    symbol: form.symbol.trim().toUpperCase(),
+    side: form.side,
+    orderType: form.orderType,
+    quantity: Number(form.quantity),
+    timeInForce: form.timeInForce,
+    ...(lots.chosen.length > 0 ? { lotIds: lots.chosen } : {}),
+    ...(form.orderType === 'LIMIT' ? { limitPrice: Number(form.limitPrice) } : {}),
+  })
+
+  async function showPreview(e) {
+    if (!e.currentTarget.form.reportValidity()) return
+    const order = terms()
+    const mine = ++edition.current
+    setState({ ...IDLE, previewing: true })
     try {
-      const res = await post('/orders', {
-        clientOrderId: `T-${Date.now()}`,
-        accountId: ACCOUNT_ID,
-        symbol: form.symbol.trim().toUpperCase(),
-        side: form.side,
-        orderType: form.orderType,
-        quantity: Number(form.quantity),
-        timeInForce: form.timeInForce,
-        ...(lots.chosen.length > 0 ? { lotIds: lots.chosen } : {}),
-        ...(form.orderType === 'LIMIT' ? { limitPrice: Number(form.limitPrice) } : {}),
-      })
-      setState({ submitting: false, error: null, reasons: [] })
+      const answer = await previewOrder(order)
+      if (mine !== edition.current) return
+      setPreview({ order, preview: answer })
+      setState(IDLE)
+    } catch (err) {
+      if (mine === edition.current) setState({ ...IDLE, error: err.message })
+    }
+  }
+
+  async function submit({ allowDuplicate = false } = {}) {
+    edition.current++
+    setPreview(null)
+    setState({ ...IDLE, submitting: true })
+    try {
+      const res = await post('/orders', { clientOrderId: `T-${Date.now()}`, ...terms(), ...(allowDuplicate ? { allowDuplicate } : {}) })
+      setState(IDLE)
       setLots({ open: [], chosen: [], error: null })
       onSubmitted(res.order)
     } catch (err) {
       // A risk rejection still created an order (REJECTED, on record); show it with its reasons.
       if (err instanceof ApiError && err.body?.order) onSubmitted(err.body.order)
-      setState({ submitting: false, error: err.message, reasons: err.body?.risk?.reasons ?? [] })
+      const duplicate = err.body?.kind === 'possible_duplicate'
+      const { clientOrderId } = err.body?.duplicateOf ?? {}
+      setState({
+        ...IDLE,
+        duplicate,
+        error: duplicate ? `Not sent: you sent the same order, ${clientOrderId}, a few minutes ago.` : err.message,
+        reasons: err.body?.risk?.reasons ?? [],
+      })
     }
   }
 
   return (
+    <>
     <Card title="Order ticket" subtitle="Paper trading only: no real order leaves this machine">
-      <form className="inline-form" onSubmit={submit} aria-label="Order ticket">
+      <form
+        className="inline-form" aria-label="Order ticket"
+        onSubmit={(e) => {
+          e.preventDefault()
+          submit()
+        }}
+      >
         <label>
           Symbol
           <input value={form.symbol} onChange={set('symbol')} required maxLength={32} />
@@ -344,6 +468,9 @@ function OrderTicket({ onSubmitted }) {
         <button type="submit" disabled={state.submitting}>
           {state.submitting ? 'Submitting…' : 'Submit order'}
         </button>
+        <button type="button" disabled={state.submitting || state.previewing} onClick={showPreview}>
+          {state.previewing ? 'Checking…' : 'Preview'}
+        </button>
       </form>
       {form.side === 'SELL' && (
         <div>
@@ -371,6 +498,13 @@ function OrderTicket({ onSubmitted }) {
           )}
         </div>
       )}
+      {state.duplicate && (
+        <div className="inline-form">
+          <button type="button" onClick={() => submit({ allowDuplicate: true })}>Send it anyway</button>
+        </div>
+      )}
     </Card>
+    {preview && <OrderPreview {...preview} />}
+    </>
   )
 }

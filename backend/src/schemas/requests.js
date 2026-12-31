@@ -156,9 +156,9 @@ const limitPrice = z
  * anything else, so a fractional quantity is rejected here rather than half-way through.
  * Prices are dollars with at most six decimals, the precision the order tables store.
  */
-export const createOrderBody = z
+const orderBody = (extra) => z
   .object({
-    clientOrderId: z.string().trim().min(1, 'clientOrderId is required').max(100),
+    ...extra,
     accountId: z.string().trim().min(1, 'accountId is required').max(50),
     symbol: symbol.transform((s) => s.toUpperCase()),
     side: z.enum(['BUY', 'SELL'], { message: 'side must be BUY or SELL' }),
@@ -182,6 +182,14 @@ export const createOrderBody = z
     path: ['lotIds'],
   })
 
+export const createOrderBody = orderBody({
+  clientOrderId: z.string().trim().min(1, 'clientOrderId is required').max(100),
+  // Send it even though an identical order was sent moments ago.
+  allowDuplicate: z.boolean().optional(),
+})
+
+export const previewOrderBody = orderBody({})
+
 export const amendOrderBody = z
   .object({
     quantity: orderQuantity.optional(),
@@ -192,12 +200,28 @@ export const amendOrderBody = z
 
 export const cancelOrderBody = z.object({ reason: z.string().trim().min(1).max(500).optional() })
 
+export const restrictSymbolBody = z.object({
+  symbol: symbol.transform((s) => s.toUpperCase()),
+  reason: z.string().trim().min(1, 'reason is required').max(500),
+})
+export const restrictedSymbolParam = symbol.transform((s) => s.toUpperCase())
+
 export const haltTradingBody = z.object({ reason: z.string().trim().min(1, 'reason is required').max(500) })
 
-export const listOrdersQuery = z.object({
+/** Trading dates in New York, both included. */
+const orderFilters = {
   accountId: z.string().trim().min(1).max(50).optional(),
   symbol: symbol.transform((s) => s.toUpperCase()).optional(),
+  side: z.enum(['BUY', 'SELL'], { message: 'side must be BUY or SELL' }).optional(),
   status: z.enum(ORDER_STATUSES).optional(),
+  from: z.iso.date('from must be a date, YYYY-MM-DD').optional(),
+  to: z.iso.date('to must be a date, YYYY-MM-DD').optional(),
+}
+
+export const exportOrdersQuery = z.object(orderFilters)
+
+export const listOrdersQuery = z.object({
+  ...orderFilters,
   limit: z.coerce.number().int().min(1).max(500).default(50),
   offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
 })

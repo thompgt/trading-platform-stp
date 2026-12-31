@@ -1,7 +1,7 @@
 import { it, expect, beforeEach, afterEach } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import request from 'supertest'
-import { alwaysOpen, describeDb, freshDatabase, seed, testQuotes } from './harness.js'
+import { alwaysOpen, describeDb, freshDatabase, noOrderLimits, seed, testQuotes } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { InMemoryEventBus } from '../../src/events/eventBus.js'
@@ -30,13 +30,13 @@ describeDb('straight-through pipeline', () => {
     prices = { AAPL: 150, IBM: 200 }
     await seed(db.pg, { cashCents: CASH })
     deps = { pg: db.pg, quotes: testQuotes(db.pg, prices), isOpen: alwaysOpen }
-    app = createApp(duck, deps)
+    app = createApp(duck, { ...deps, orderLimits: noOrderLimits })
   })
   afterEach(() => db?.drop())
 
   async function submit(overrides = {}) {
     const res = await request(app).post('/api/orders').send({
-      clientOrderId: randomUUID(), accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY',
+      clientOrderId: randomUUID(), allowDuplicate: true, accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY',
       orderType: 'LIMIT', quantity: 1000, limitPrice: 150, ...overrides,
     })
     expect(res.status).toBe(201)
@@ -165,7 +165,7 @@ describeDb('straight-through pipeline', () => {
 
   it('reserves enough for a market buy to settle after its spread and impact', async () => {
     const market = (quantity) => request(app).post('/api/orders').send({
-      clientOrderId: randomUUID(), accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY', orderType: 'MARKET', quantity,
+      clientOrderId: randomUUID(), allowDuplicate: true, accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY', orderType: 'MARKET', quantity,
     })
     // Half in something else first, or concentration refuses the order before cash does.
     await run(await submit({ symbol: 'IBM', quantity: 2500, limitPrice: 200 }))
