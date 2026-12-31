@@ -112,7 +112,7 @@ added at the same time.
 | 55 | Real login | API key is embedded in the web page | 1 | M |
 | 56 | Approvals tied to a real identity | The caller types any officer name | 2 | M |
 | 57 | Read-only and trading roles | One key does everything | 3 | M |
-| 58 | Tamper-proof order history | The ledger is protected; `order_events` isn't | 1 | S |
+| 58 | ✅ Tamper-proof order history | The ledger is protected; `order_events` isn't | 1 | S |
 | 59 | ✅ Record of AI prompts and answers | Optional in traces, not stored | 2 | S |
 | 60 | Automatic dependency and secret scanning | None | 1 | S |
 
