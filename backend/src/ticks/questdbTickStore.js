@@ -13,8 +13,9 @@
 import pg from 'pg'
 import { logger as defaultLogger } from '../lib/logger.js'
 
-// Rows per INSERT, at up to nine parameters a row. The protocol allows 65,535.
-const CHUNK = 500
+// Rows per INSERT. QuestDB takes a while over the first statement of each size: 500 rows needed over two
+// seconds, near enough the timeout for a catch-up to fail every time on a slower machine; 100 need half of one.
+const CHUNK = 100
 
 const decimal = (value, places) => (value == null ? null : Number(value).toFixed(places))
 const iso = (ts) => new Date(ts).toISOString()
