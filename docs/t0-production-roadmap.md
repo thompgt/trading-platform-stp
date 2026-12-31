@@ -163,9 +163,9 @@ The foundation everything else stands on. Nothing here is UI work.
 - [ ] Accessibility pass on every page; keyboard-only operation of the blotter.
 - [ ] Security review: dependency audit, authz test per route, secrets out of env files.
 
-### Optional — Measured execution costs and KDB+/q
+### Optional — Measured execution costs and QuestDB
 
-Planned separately in [kdb-roadmap.md](kdb-roadmap.md). DuckDB stays the default, and KDB is never
+Planned separately in [tick-store-roadmap.md](tick-store-roadmap.md). DuckDB stays the default, and QuestDB is never
 required to run the platform.
 
 ---
