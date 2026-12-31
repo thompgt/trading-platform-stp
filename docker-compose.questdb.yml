@@ -1,0 +1,46 @@
+# QuestDB as the tick store, on top of the stack in docker-compose.yml. Optional: without this
+# file the backend keeps ticks in DuckDB and needs nothing here.
+#
+#   QUESTDB_PASSWORD=$(openssl rand -hex 16) API_KEY=... POSTGRES_PASSWORD=... \
+#     docker compose -f docker-compose.yml -f docker-compose.questdb.yml up --build
+#
+# Leave this file out of the next `up`, adding --remove-orphans, to go back to DuckDB. Nothing is
+# lost either way: each store is filled again from Postgres when the backend starts.
+
+services:
+  questdb:
+    image: questdb/questdb:10.4.0
+    container_name: stp-questdb
+    restart: unless-stopped
+    environment:
+      QDB_PG_USER: stp
+      # Required, with no default: QuestDB's own is public knowledge. Use letters and digits, since
+      # it also goes into a URL below.
+      QDB_PG_PASSWORD: ${QUESTDB_PASSWORD:?set QUESTDB_PASSWORD}
+      QDB_TELEMETRY_ENABLED: 'false'
+      # The backend uses only the Postgres protocol. The web console and the ingestion port take
+      # requests without a password by default, so they are off.
+      QDB_HTTP_ENABLED: 'false'
+      QDB_LINE_TCP_ENABLED: 'false'
+    ports:
+      # For psql and a backend under `npm run dev`, on this machine only.
+      - '127.0.0.1:${QUESTDB_PORT:-8812}:8812'
+    volumes:
+      - questdb-data:/var/lib/questdb
+    mem_limit: 2g
+    healthcheck:
+      # The port the backend uses. QuestDB's own health port answers several seconds sooner.
+      test: ['CMD', 'bash', '-c', '</dev/tcp/127.0.0.1/8812']
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 60s
+
+  # Not made to wait for QuestDB: orders do not need it, and the backend catches up once it is there.
+  backend:
+    environment:
+      TICK_STORE: questdb
+      QUESTDB_URL: postgres://stp:${QUESTDB_PASSWORD}@questdb:8812/qdb
+
+volumes:
+  questdb-data:

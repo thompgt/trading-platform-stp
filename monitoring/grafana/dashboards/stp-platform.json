@@ -596,9 +596,9 @@
           "legendFormat": "{{operation}}"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le, operation) (rate(stp_tick_store_duration_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, store, operation) (rate(stp_tick_store_duration_seconds_bucket[$__rate_interval])))",
           "refId": "B",
-          "legendFormat": "ticks: {{operation}}"
+          "legendFormat": "ticks on {{store}}: {{operation}}"
         }
       ],
       "fieldConfig": {
