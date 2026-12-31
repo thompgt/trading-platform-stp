@@ -80,6 +80,15 @@ function readOrigins(env, defaults, problems) {
   return origins.length > 0 ? origins : defaults
 }
 
+/** Check a Postgres connection URL. The URL itself is never repeated: it holds a password. */
+function checkPostgresUrl(name, value, problems) {
+  const url = URL.parse(value)
+  if (!url) problems.push(`${name} is not a valid connection URL (postgres://user:pass@host/db)`)
+  else if (!['postgres:', 'postgresql:'].includes(url.protocol)) {
+    problems.push(`${name} must be a postgres:// URL, got "${url.protocol}//"`)
+  }
+}
+
 /**
  * Read and validate the whole configuration.
  *
@@ -161,6 +170,7 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
     eventBus: env.EVENT_BUS || 'memory',
     // Where quotes and fills are kept for measuring the cost of trading.
     tickStore: env.TICK_STORE || 'duckdb',
+    questdbUrl: env.QUESTDB_URL || null,
     // Where traces are sent, as an OTLP/HTTP base URL. Unset, nothing is traced or sent.
     otlpEndpoint: env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim() || null,
     kafkaBrokers: (env.KAFKA_BROKERS || '')
@@ -174,6 +184,10 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
   }
   if (!TICK_STORES.includes(config.tickStore)) {
     problems.push(`TICK_STORE must be ${TICK_STORES.join(' or ')}, got "${config.tickStore}"`)
+  }
+  if (config.tickStore === 'questdb') {
+    if (config.questdbUrl) checkPostgresUrl('QUESTDB_URL', config.questdbUrl, problems)
+    else problems.push('QUESTDB_URL must be set when TICK_STORE=questdb (postgres://user:pass@host:8812/qdb)')
   }
   if (!['memory', 'kafka'].includes(config.eventBus)) {
     problems.push(`EVENT_BUS must be memory or kafka, got "${config.eventBus}"`)
@@ -194,16 +208,7 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
   }
 
   if (config.databaseUrl) {
-    let url
-    try {
-      url = new URL(config.databaseUrl)
-    } catch {
-      url = null
-      problems.push('DATABASE_URL is not a valid connection URL (postgres://user:pass@host/db)')
-    }
-    if (url && !['postgres:', 'postgresql:'].includes(url.protocol)) {
-      problems.push(`DATABASE_URL must be a postgres:// URL, got "${url.protocol}//"`)
-    }
+    checkPostgresUrl('DATABASE_URL', config.databaseUrl, problems)
   } else if (config.isProduction) {
     // Outside production the app still runs without it — the market-data, replay and
     // analytics surfaces predate the order domain and do not need it. In production, a

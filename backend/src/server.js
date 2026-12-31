@@ -95,7 +95,7 @@ const pipeline = pg
   : null
 pipeline?.start().catch((err) => logger.error('pipeline could not subscribe; relying on its sweep', { err }))
 // Copies fills and their quotes to the tick store, which nothing in the order path waits for.
-const tickStore = pg ? createTickStore({ type: config.tickStore, db }) : null
+const tickStore = pg ? createTickStore({ type: config.tickStore, db, url: config.questdbUrl, logger }) : null
 const tickWriter = pg ? new TickWriter({ pg, eventBus, store: tickStore, logger }) : null
 tickWriter?.start().catch((err) => logger.error('tick writer could not subscribe; relying on its catch-up', { err }))
 // Refreshes prices and closes the books after each session, catching up now if one was missed.
