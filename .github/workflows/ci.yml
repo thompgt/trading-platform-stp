@@ -31,6 +31,46 @@ jobs:
       - name: Unit tests
         run: npm test
 
+  tick-store:
+    name: Tick store — DuckDB and QuestDB
+    runs-on: ubuntu-latest
+    services:
+      questdb:
+        image: questdb/questdb:10.4.0
+        env:
+          QDB_PG_USER: stp
+          QDB_PG_PASSWORD: ci-only
+          QDB_TELEMETRY_ENABLED: 'false'
+        ports: ['8812:8812']
+        options: >-
+          --health-cmd "bash -c '</dev/tcp/127.0.0.1/8812'"
+          --health-interval 2s --health-timeout 3s --health-retries 60
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: stp
+          POSTGRES_PASSWORD: ci-only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U stp" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      TEST_QUESTDB_URL: postgres://stp:ci-only@127.0.0.1:8812/qdb
+      TEST_DATABASE_URL: postgres://stp:ci-only@127.0.0.1:5432/stp
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Tick store tests, on both stores
+        run: npx vitest run test/ticks test/db/ticks.db.test.js --testTimeout=30000 --reporter=verbose
+
   frontend:
     name: Frontend — lint and unit tests
     runs-on: ubuntu-latest
