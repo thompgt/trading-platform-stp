@@ -46,6 +46,10 @@ export function mergeOrder(list, incoming) {
   return next
 }
 
+/** The selected order, brought up to date by a newer copy of itself. */
+const refreshed = (selected, incoming) =>
+  selected && incoming?.id === selected.id && (incoming.version ?? 0) >= (selected.version ?? 0) ? { ...selected, ...incoming } : selected
+
 const price = (value) => (value == null ? 'MKT' : `$${Number(value).toFixed(2)}`)
 
 export default function OrderBlotter() {
@@ -81,6 +85,7 @@ export default function OrderBlotter() {
           return current && (current.version ?? 0) > (o.version ?? 0) ? current : o
         })
       })
+      setSelected((s) => refreshed(s, res.orders?.find((o) => o.id === s?.id)))
       setLoadState({ loading: false, error: null })
     } catch (err) {
       if (mine === latest.current) setLoadState({ loading: false, error: err.message })
@@ -95,7 +100,10 @@ export default function OrderBlotter() {
   // an order belongs is the server's answer, so rows shown are updated and the rest waits for a reload.
   const whole = page === 0 && filters === NO_FILTERS
   const show = useCallback(
-    (order) => setOrders((list) => (whole || list.some((o) => o.id === order.id) ? mergeOrder(list, order).slice(0, PAGE_SIZE) : list)),
+    (order) => {
+      setOrders((list) => (whole || list.some((o) => o.id === order.id) ? mergeOrder(list, order).slice(0, PAGE_SIZE) : list))
+      setSelected((s) => refreshed(s, order))
+    },
     [whole],
   )
 
@@ -156,8 +164,8 @@ export default function OrderBlotter() {
     [selectOrder, show],
   )
 
-  // The row the stream keeps current, not the copy taken when it was clicked.
-  const current = selected && (orders.find((o) => o.id === selected.id) ?? selected)
+  // Kept current by the stream, also while its row is on another page or filtered out.
+  const current = selected
 
   return (
     <div className="page">
@@ -244,11 +252,11 @@ export default function OrderBlotter() {
         )}
       </Card>
 
-      {current && ['WORKING', 'PARTIALLY_FILLED'].includes(current.status) && (
-        <ChangeOrder key={`${current.id}-${current.version}`} order={current} onChanged={onSubmitted} />
+      {selected && ['WORKING', 'PARTIALLY_FILLED'].includes(selected.status) && (
+        <ChangeOrder key={`${selected.id}-${selected.version}`} order={selected} onChanged={onSubmitted} />
       )}
 
-      {current?.filledQuantity > 0 && <ExecutionCost key={current.id} orderId={current.id} filledQuantity={current.filledQuantity} />}
+      {selected?.filledQuantity > 0 && <ExecutionCost key={selected.id} orderId={selected.id} filledQuantity={selected.filledQuantity} />}
 
       {selected && (
         <Card title={`Lifecycle — ${selected.clientOrderId}`} subtitle="Every state change, from the order_events log">

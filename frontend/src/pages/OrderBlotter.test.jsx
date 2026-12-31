@@ -262,10 +262,15 @@ describe('finding orders', () => {
     render(<OrderBlotter />)
     expect(await screen.findByText('1–50 of 51')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Newer' })).toBeDisabled()
+    await userEvent.click(screen.getByText('T-1'))
     await userEvent.click(screen.getByRole('button', { name: 'Older' }))
     expect(await screen.findByText('OLD')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Older' })).toBeDisabled()
     expect(stream.openEventStream).toHaveBeenCalledTimes(1)
+    // Selected on the first page, and no longer listed on this one.
+    expect(screen.getByRole('button', { name: 'Cancel order' })).toBeInTheDocument()
+    act(() => push('orders.events', { payload: { order: order({ status: 'SETTLED', filledQuantity: 100, version: 9 }) } }))
+    expect(screen.queryByRole('button', { name: 'Cancel order' })).not.toBeInTheDocument()
 
     const before = client.get.mock.calls.length
     act(() => push('orders.events', { payload: { order: order({ id: 'new', clientOrderId: 'NEW' }) } }))
