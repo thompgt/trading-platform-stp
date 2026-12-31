@@ -277,6 +277,7 @@ the bar cache alone.
 With Postgres configured, the same file also holds `tick_quotes` and `tick_fills`
 (`backend/src/ticks/`): each fill, the quote it traded against and its bar's estimated VWAP, copied
 from Postgres so the cost of trading can be measured. They are safe to delete; the next start fills them again.
+With `TICK_STORE=questdb` those two tables are in QuestDB instead, and nothing else changes.
 
 **1b. Transactional persistence — Postgres** (`backend/src/db/postgres.js`,
 `backend/migrations/`)
@@ -396,7 +397,7 @@ trading-platform-stp/
 │     ├─ daily/dailyRun.js        the daily close and its scheduler
 │     ├─ pipeline/                stpPipeline.js (events + sweep) · executeOrder.js · settleExecution.js
 │     ├─ execution/               venue simulator · synthetic quotes · impact model · order slicing
-│     ├─ ticks/                   tick store (DuckDB) · writer that copies fills into it
+│     ├─ ticks/                   tick store (DuckDB or QuestDB) · writer that copies fills into it
 │     ├─ stores/                  breaks and settlement runs: Postgres, or memory without it
 │     ├─ simulation/              engine.js (cursor replay) · strategyRunner.js (execution)
 │     ├─ data/marketData.js       Yahoo fetch · DuckDB upsert/load · cached-symbol listing
@@ -624,7 +625,10 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `MARKET_HOURS` | backend env | `true` | Fill orders only while their market is open. `false` fills at any hour |
 | `DAILY_CLOSE` | backend env | `true` | Run the daily close after the market closes. It downloads prices from Yahoo |
 | `BENCHMARK_SYMBOL` | backend env | `SPY` | What portfolio returns are compared with |
-| `TICK_STORE` | backend env | `duckdb` | Where quotes and fills are kept for measuring trading cost. Only `duckdb` so far |
+| `TICK_STORE` | backend env | `duckdb` | Where quotes and fills are kept for measuring trading cost: `duckdb` or `questdb` |
+| `QUESTDB_URL` | backend env | — | `postgres://user:pass@host:8812/qdb`; required when `TICK_STORE=questdb` |
+| `QUESTDB_PASSWORD` | shell (compose) | — | Required with `docker-compose.questdb.yml`. Letters and digits only |
+| `QUESTDB_PORT` | shell (compose) | `8812` | Port on this machine of the compose QuestDB |
 | `EVENT_BUS` | backend env | `memory` | Where committed outbox events are published: `memory` (this process) or `kafka` |
 | `KAFKA_BROKERS` | backend env | — | Comma-separated `host:port` list; required when `EVENT_BUS=kafka` |
 | `KAFKA_PORT` | shell (compose) | `19092` | Port on this machine of the compose Kafka broker |
@@ -633,6 +637,7 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `STP_API_URL` | `pipelines/.env` | port 4000 on this machine | Backend the Dagster project calls |
 | `DAGSTER_PORT` | `pipelines/.env` | `3005` | Port of the Dagster UI |
 | `TEST_DATABASE_URL` | shell | — | Postgres the `npm run test:db` suites may create throwaway databases on |
+| `TEST_QUESTDB_URL` | shell | — | QuestDB the tick store tests may create tables on; skipped when unset |
 | `VITE_API_BASE_URL` | `frontend/.env` | `http://localhost:4000/api` | API base the SPA calls |
 | `VITE_API_KEY` | `frontend/.env` | — | Must match the backend's `API_KEY` |
 
@@ -866,7 +871,13 @@ compose network, and Docker Desktop still lets a container reach a host port bou
 (which is how Prometheus scrapes it). On Linux, a container cannot reach a `127.0.0.1`-bound
 host port through `host-gateway`: run the backend with `npm run dev` to monitor it there.
 
-Four services: `postgres`, `kafka`, `backend`, `frontend`. The backend `depends_on` Postgres and Kafka with
+To keep ticks in QuestDB rather than DuckDB, add a `QUESTDB_PASSWORD` and the optional file that runs it:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.questdb.yml up --build
+```
+
+Four services without it: `postgres`, `kafka`, `backend`, `frontend`. The backend `depends_on` Postgres and Kafka with
 `condition: service_healthy` rather than `service_started`, because it migrates on boot and so
 needs a database that *accepts connections*, not merely a container that exists — and the
 healthcheck is `pg_isready -U … -d …` rather than bare `pg_isready`, which returns true while
@@ -953,12 +964,21 @@ cd pipelines && uv run ruff check && uv run pytest
 
 The SQL in the order domain can only be checked against a real database, so those suites live
 in `backend/test/db/`, run against a throwaway Postgres, and are **skipped unless
-`TEST_DATABASE_URL` is set**. CI does not run them, so run them locally before merging a change
+`TEST_DATABASE_URL` is set**. CI runs only the tick store's (`ticks.db.test.js`), so run them locally before merging a change
 to SQL, orders or the ledger:
 
 ```bash
 docker run -d --name stp-pg-test -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine
 cd backend && TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres npm run test:db
+```
+
+The QuestDB tick store is tested against a real server in the same way, in CI too. Its own health port is no
+guide to when it is ready, so wait for port 8812:
+
+```bash
+docker run -d --name stp-questdb-test -p 127.0.0.1:58812:8812 -e QDB_PG_USER=stp -e QDB_PG_PASSWORD=test \
+  -e QDB_TELEMETRY_ENABLED=false questdb/questdb:10.4.0
+cd backend && TEST_QUESTDB_URL=postgres://stp:test@127.0.0.1:58812/qdb npx vitest run test/ticks
 ```
 
 The Kafka bus has a test against a real broker, skipped unless `TEST_KAFKA_BROKERS` is set. It uses
@@ -970,9 +990,10 @@ cd backend && TEST_KAFKA_BROKERS=localhost:19092 npx vitest run test/events/kafk
 
 ### CI
 
-`.github/workflows/ci.yml` runs on every pull request, in three parallel jobs.
+`.github/workflows/ci.yml` runs on every pull request, in four parallel jobs.
 **Backend** and **frontend** run lint (oxlint) and unit tests on Node 22; **pipelines** runs ruff and
-pytest on Python 3.12. The backend suites need no
+pytest on Python 3.12; **tick store** runs its tests on DuckDB and on real QuestDB and Postgres containers.
+The backend unit tests need no
 `GROQ_API_KEY` and no network — Groq is mocked and DuckDB runs in-memory — so a test that
 reaches for a real key or a real upstream fails the build rather than passing quietly. That is
 enforced, not just intended: both suites load a setup file
@@ -1084,7 +1105,7 @@ strategy and copilot Groq agents, orders and the portfolio, rules-based risk eva
 triage, the indicator library and signal generation, and the full observability stack. The
 Reporting charts and the Agent Activity roster are still sample data.
 
-Planned, not built: QuestDB as an optional tick store. See
+How the cost of trading is measured, and why QuestDB is an optional store for it:
 **[docs/tick-store-roadmap.md](./docs/tick-store-roadmap.md)**.
 
 - **Market data scope is deliberately keyless.** This is an educational project you run on

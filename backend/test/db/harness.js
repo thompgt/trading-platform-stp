@@ -4,7 +4,7 @@
  * The order domain's SQL can only be checked against a real database: a mocked client will
  * happily accept a column that does not exist. These suites run when `TEST_DATABASE_URL`
  * points at a Postgres the tests may create databases on, and are skipped otherwise — CI runs
- * unit tests only, so they are a local gate (`npm run test:db`, see the README).
+ * only the tick store's, so the rest are a local gate (`npm run test:db`, see the README).
  *
  * Each suite gets a throwaway database, migrated from scratch, and drops it afterwards, so
  * suites never see each other's rows and a failed run leaves nothing behind but that database.

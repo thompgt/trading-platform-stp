@@ -1,7 +1,7 @@
 # Roadmap: adding QuestDB as an optional tick store
 
 Written 2026-12-30 for KDB+/q, and changed to QuestDB on 2026-12-31 ([why](#why-questdb-and-not-kdb)).
-**Phases A to C are built, and the phase D trial passed; the rest is not built.** This extends
+**Phases A to F are built; G, the documentation, is not finished.** This extends
 [t0-production-roadmap.md](t0-production-roadmap.md); its phases are lettered so they are not
 confused with that document's.
 
@@ -146,27 +146,30 @@ Learned from it, for phases E and F:
 - **Startup:** the health port (9003) answers some seconds before the Postgres port (8812), so a health
   check must use the second.
 
-### Phase E — The QuestDB store *(M)*
+### Phase E — The QuestDB store *(M)* — done
 
-- [ ] Quote and fill tables, with fills stored once per execution id.
-- [ ] The same five functions as the DuckDB store, with the cost report in QuestDB's SQL.
-- [ ] The shared tests from phase B pass against it, with matching figures.
+- [x] Quote and fill tables, with fills stored once per execution id.
+- [x] The same five functions as the DuckDB store, with the cost report in QuestDB's SQL.
+- [x] The shared tests from phase B pass against it, with matching figures.
 
 **Done when** both stores give the same report from the same fills.
 
-### Phase F — Connect it *(M)*
+### Phase F — Connect it *(M)* — done
 
-- [ ] `TICK_STORE=questdb` with its host, port, user and password, checked at startup like the rest of
-      the config.
-- [ ] Values are passed as parameters, never joined into query text.
-- [ ] Timeouts and reconnection. With QuestDB down, the cost report says it is unavailable while orders
+- [x] `TICK_STORE=questdb` with `QUESTDB_URL`, checked at startup like the rest of the config.
+- [x] Values are passed as parameters, never joined into query text.
+- [x] Timeouts and reconnection. With QuestDB down, the cost report says it is unavailable while orders
       and the readiness check carry on; the backfill catches up when it returns.
-- [ ] An optional service in `docker-compose.yml`: off by default, reachable from this machine only, with
-      telemetry off.
-- [ ] QuestDB in CI, running the shared tests.
-- [ ] Its timings appear on the Grafana chart beside DuckDB's.
+- [x] An optional service, in its own `docker-compose.questdb.yml`: off by default, reachable from this
+      machine only, with telemetry off.
+- [x] QuestDB in CI, running the shared tests.
+- [x] Its timings appear on the Grafana chart beside DuckDB's.
 
 **Done when** QuestDB can be stopped in the middle of an order and the order still settles.
+
+The tests break the connection both ways, stuck and gone, and orders still settle on events alone. Fills
+are inserted 100 rows at a time, because the first statement of 500 took over two seconds. If QuestDB's
+data is deleted while the backend runs, restart the backend: only a start copies every fill again.
 
 ### Phase G — Document it *(S)*
 
