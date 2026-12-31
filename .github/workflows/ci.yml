@@ -70,6 +70,10 @@ jobs:
         run: npm ci
       - name: Tick store tests, on both stores
         run: npx vitest run test/ticks test/db/ticks.db.test.js --testTimeout=30000 --reporter=verbose
+      - name: Order limits, order history, and a backup restored
+        env:
+          TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: npx vitest run test/db/orderSafety.db.test.js test/db/orderHistory.db.test.js test/db/backup.db.test.js --testTimeout=30000 --reporter=verbose
 
   frontend:
     name: Frontend — lint and unit tests
