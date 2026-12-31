@@ -44,6 +44,7 @@ const DEFAULT_JSON_LIMIT = '2mb'
  * @param {object} [options.logger] structured logger for the access log
  * @param {object|null} [options.pg] Postgres handle backing the order domain
  * @param {object|null} [options.quotes] prices for every instrument; built from the two stores by default
+ * @param {{ maxOrderCents: number, maxPerMinute: number }} [options.orderLimits] see orders/intake.js
  * @param {string} [options.benchmark] symbol portfolios are compared with
  * @param {object|null} [options.scheduler] the daily close, so it can be started by hand
  * @param {string} [options.archiveDir] where Parquet files go; ARCHIVE_DIR by default
@@ -64,6 +65,7 @@ export function createApp(
     quotes = pg ? createQuotes({ db, pg }) : null,
     eventBus = null,
     tickStore = null,
+    orderLimits,
     benchmark = 'SPY',
     scheduler = null,
     archiveDir,
@@ -109,7 +111,7 @@ export function createApp(
   app.use('/api/copilot', rateLimit({ windowMs: 60_000, max: 20 }), copilotRouter({ pg }))
   app.use('/api/analytics', analyticsRouter(db))
   app.use('/api/settlement', settlementRouter({ pg }))
-  app.use('/api/orders', ordersRouter({ pg, quotes, tickStore }))
+  app.use('/api/orders', ordersRouter({ pg, quotes, tickStore, limits: orderLimits }))
   app.use('/api/trading', tradingRouter({ pg }))
   app.use('/api/accounts', accountsRouter({ pg, db, quotes, benchmark }))
   app.use('/api/instruments', instrumentsRouter({ pg, quotes }))

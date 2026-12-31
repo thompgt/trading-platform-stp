@@ -116,6 +116,9 @@ services:
       TRUST_PROXY: '0'
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       DATABASE_URL: postgres://${POSTGRES_USER:-stp}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-stp}
+      # What one order may be worth, in dollars, and orders per account per minute. 0 is no limit.
+      MAX_ORDER_VALUE: ${MAX_ORDER_VALUE:-500000}
+      MAX_ORDERS_PER_MINUTE: ${MAX_ORDERS_PER_MINUTE:-30}
       EVENT_BUS: kafka
       KAFKA_BROKERS: kafka:9092
       # Traces go to the collector in monitoring/ when this is set, for example to

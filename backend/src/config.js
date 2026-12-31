@@ -14,6 +14,7 @@
  * test can supply a configuration without mutating the process.
  */
 import { randomBytes } from 'node:crypto'
+import { DEFAULT_ORDER_LIMITS } from './orders/intake.js'
 import { TICK_STORES } from './ticks/tickStore.js'
 
 /** The smallest API key we will accept from an operator, in characters. */
@@ -159,6 +160,12 @@ export function loadConfig(env = process.env, { defaultOrigins = [], generateKey
     // later leaves existing accounts alone; there is no real money anywhere.
     paperStartingCashCents:
       readInt(env, 'PAPER_STARTING_CASH', 1_000_000, { min: 0, max: 1_000_000_000_000 }, problems) * 100,
+    // The most one order may be worth, and the most orders an account may send in a minute, so a
+    // slip or a program in a loop does limited damage. 0 turns either off.
+    orderLimits: {
+      maxOrderCents: readInt(env, 'MAX_ORDER_VALUE', DEFAULT_ORDER_LIMITS.maxOrderCents / 100, { min: 0, max: 1_000_000_000_000 }, problems) * 100,
+      maxPerMinute: readInt(env, 'MAX_ORDERS_PER_MINUTE', DEFAULT_ORDER_LIMITS.maxPerMinute, { min: 0, max: 100_000 }, problems),
+    },
     // The most of a market bar's volume that fills may take between them, in percent.
     fillParticipation: readInt(env, 'FILL_PARTICIPATION_PCT', 10, { min: 1, max: 100 }, problems) / 100,
     // Whether orders fill only while their market is open.

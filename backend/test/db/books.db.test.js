@@ -1,7 +1,7 @@
 import { it, expect, beforeEach, afterEach } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import request from 'supertest'
-import { alwaysOpen, describeDb, freshDatabase, seed, testQuotes } from './harness.js'
+import { alwaysOpen, describeDb, freshDatabase, noOrderLimits, seed, testQuotes } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { applyCorporateActions, recordCorporateActions } from '../../src/books/corporateActions.js'
 import { expireContracts, markContracts } from '../../src/books/contracts.js'
@@ -33,7 +33,7 @@ describeDb('account books', () => {
     prices = { AAPL: 150, IBM: 200, MSFT: 400 }
     await seed(db.pg, { cashCents: CASH })
     deps = { pg: db.pg, db: duck, quotes: testQuotes(db.pg, prices), isOpen: alwaysOpen }
-    app = createApp(duck, deps)
+    app = createApp(duck, { ...deps, orderLimits: noOrderLimits })
   })
   // Whatever a test did, its books must still agree with each other.
   afterEach(async () => {
@@ -50,7 +50,7 @@ describeDb('account books', () => {
   const api = (method, path) => request(app)[method](`/api/accounts/${ACCOUNT}${path}`)
   const send = (side, quantity, symbol = 'AAPL', extra = {}) =>
     request(app).post('/api/orders').send({
-      clientOrderId: randomUUID(), accountId: ACCOUNT, symbol, side, orderType: 'MARKET', quantity, ...extra,
+      clientOrderId: randomUUID(), allowDuplicate: true, accountId: ACCOUNT, symbol, side, orderType: 'MARKET', quantity, ...extra,
     })
   async function trade(...args) {
     const res = await send(...args)

@@ -1,7 +1,7 @@
 import { it, expect, beforeEach, afterEach } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import request from 'supertest'
-import { alwaysOpen, describeDb, freshDatabase, seed, testQuotes } from './harness.js'
+import { alwaysOpen, describeDb, freshDatabase, noOrderLimits, seed, testQuotes } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { InMemoryEventBus } from '../../src/events/eventBus.js'
@@ -26,13 +26,13 @@ describeDb('changing and ending orders', () => {
     prices = { AAPL: 150, IBM: 200 }
     await seed(db.pg)
     deps = { pg: db.pg, quotes: testQuotes(db.pg, prices), isOpen: alwaysOpen }
-    app = createApp(duck, deps)
+    app = createApp(duck, { ...deps, orderLimits: noOrderLimits })
   })
   afterEach(() => db?.drop())
 
   const send = (overrides = {}) =>
     request(app).post('/api/orders').send({
-      clientOrderId: randomUUID(), accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY',
+      clientOrderId: randomUUID(), allowDuplicate: true, accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY',
       orderType: 'LIMIT', quantity: 1000, limitPrice: 140, ...overrides,
     })
   async function submit(overrides) {

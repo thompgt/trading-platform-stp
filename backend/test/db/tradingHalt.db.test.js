@@ -1,7 +1,7 @@
 import { it, expect, beforeEach, afterEach } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import request from 'supertest'
-import { alwaysOpen, describeDb, freshDatabase, seed, testQuotes } from './harness.js'
+import { alwaysOpen, describeDb, freshDatabase, noOrderLimits, seed, testQuotes } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { executeOrder } from '../../src/pipeline/executeOrder.js'
 import { settleExecution } from '../../src/pipeline/settleExecution.js'
@@ -17,13 +17,13 @@ describeDb('kill switch', () => {
     prices = { AAPL: 150 }
     await seed(db.pg)
     deps = { pg: db.pg, quotes: testQuotes(db.pg, prices), isOpen: alwaysOpen }
-    app = createApp({}, deps)
+    app = createApp({}, { ...deps, orderLimits: noOrderLimits })
   })
   afterEach(() => db?.drop())
 
   const send = (overrides = {}) =>
     request(app).post('/api/orders').send({
-      clientOrderId: randomUUID(), accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY',
+      clientOrderId: randomUUID(), allowDuplicate: true, accountId: 'PAPER-001', symbol: 'AAPL', side: 'BUY',
       orderType: 'LIMIT', quantity: 100, limitPrice: 140, timeInForce: 'GTC', ...overrides,
     })
   const halt = (reason = 'bad prices') => request(app).post('/api/trading/halt').send({ reason })

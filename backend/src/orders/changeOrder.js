@@ -36,7 +36,7 @@ export function cancelOrder(pg, id, { actor, reason = null }) {
  *   the caller was looking at; if the order has moved on since, nothing is changed
  * @returns {Promise<{ order: object, risk: object }>}
  */
-export async function amendOrder(pg, loadQuotes, id, changes, { actor }) {
+export async function amendOrder(pg, loadQuotes, id, changes, { actor, limits }) {
   const target = await pg.one('SELECT account_id, symbol FROM orders WHERE id = $1', [id])
   if (!target) throw notFound(id)
   const quotes = await loadQuotes(target.account_id, target.symbol)
@@ -66,7 +66,7 @@ export async function amendOrder(pg, loadQuotes, id, changes, { actor }) {
     if (quantity === order.quantity && limitPrice === order.limitPrice) return { order, risk: { decision: 'ACCEPT', reasons: [] } }
 
     const { risk, facts } = await judgeOrder(tx, { ...order, quantity: open, limitPrice }, quotes, {
-      exceptOrderId: id, haltReason: halt?.reason,
+      exceptOrderId: id, haltReason: halt?.reason, limits, orderQuantity: quantity,
     })
     const from = { quantity: order.quantity, limitPrice: order.limitPrice }
     const event = { fromStatus: order.status, toStatus: order.status, actor, payload: { from, to: { quantity, limitPrice }, ...facts } }

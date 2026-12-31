@@ -2,13 +2,18 @@ import { Router } from 'express'
 import { createHash } from 'node:crypto'
 import { validate } from '../middleware/validate.js'
 import { httpError } from '../middleware/errors.js'
-import { amendOrderBody, cancelOrderBody, createOrderBody, listOrdersQuery, orderIdParam } from '../schemas/requests.js'
+import {
+  amendOrderBody, cancelOrderBody, createOrderBody, exportOrdersQuery, listOrdersQuery, orderIdParam, previewOrderBody,
+} from '../schemas/requests.js'
 import { heldSymbols } from '../books/exposure.js'
 import { quoteAt } from '../execution/quoteModel.js'
 import { marketOf } from '../instruments/quotes.js'
 import { nextSessionClose } from '../posttrade/calendar.js'
 import { amendOrder, cancelOrder } from '../orders/changeOrder.js'
+import { DEFAULT_ORDER_LIMITS, duplicateWarning, lotProblem, rateProblem, recentDuplicate } from '../orders/intake.js'
 import { judgeOrder } from '../orders/judge.js'
+import { MAX_EXPORT_ROWS, orderFilter, ordersCsv } from '../orders/orderList.js'
+import { previewOrder } from '../orders/previewOrder.js'
 import { haltInForce } from '../orders/tradingHalt.js'
 import { recordOrderEvent, transitionOrder } from '../orders/stateMachine.js'
 import { ORDER_COLUMNS, toApiOrder, toApiOrderEvent, toMicros } from '../orders/orderShape.js'
@@ -28,9 +33,10 @@ const API_ACTOR = 'api'
  * @param {object} deps
  * @param {object|null} deps.pg Postgres handle (db/postgres.js); without it every route 503s
  * @param {object|null} [deps.quotes] prices, from instruments/quotes.js
+ * @param {{ maxOrderCents: number, maxPerMinute: number }} [deps.limits] see orders/intake.js
  * @param {object|null} [deps.tickStore] see ticks/duckdbTickStore.js; without it only the cost route 503s
  */
-export function ordersRouter({ pg = null, quotes = null, tickStore = null } = {}) {
+export function ordersRouter({ pg = null, quotes = null, tickStore = null, limits = DEFAULT_ORDER_LIMITS } = {}) {
   const router = Router()
 
   /**
@@ -60,10 +66,20 @@ export function ordersRouter({ pg = null, quotes = null, tickStore = null } = {}
       const requestHash = createHash('sha256').update(JSON.stringify(order)).digest('hex')
 
       const prices = await loadQuotes(order.accountId, order.symbol)
-      const result = await pg.transaction((tx) => submitOrder(tx, { order, idempotencyKey, requestHash, quotes: prices }))
+      const result = await pg.transaction((tx) => submitOrder(tx, { order, idempotencyKey, requestHash, quotes: prices, limits }))
 
+      if (result.status === 429) res.set('Retry-After', '60')
       if (result.replay) res.set('Idempotent-Replay', 'true')
       return res.status(result.status).json(result.body)
+    } catch (err) {
+      return next(err)
+    }
+  })
+
+  router.post('/preview', validate(previewOrderBody), async (req, res, next) => {
+    try {
+      const order = req.body
+      return res.json(await previewOrder(pg, order, await loadQuotes(order.accountId, order.symbol), limits))
     } catch (err) {
       return next(err)
     }
@@ -79,7 +95,7 @@ export function ordersRouter({ pg = null, quotes = null, tickStore = null } = {}
 
   router.patch('/:id', validate(amendOrderBody), async (req, res, next) => {
     try {
-      const { order, risk } = await amendOrder(pg, loadQuotes, parseOrderId(req.params), req.body, { actor: API_ACTOR })
+      const { order, risk } = await amendOrder(pg, loadQuotes, parseOrderId(req.params), req.body, { actor: API_ACTOR, limits })
       const { decision, reasons } = risk
       if (decision === 'ACCEPT') return res.json({ order, risk: { decision, reasons } })
       return res.status(422).json({ error: reasons[0], kind: 'risk_rejected', order, risk: { decision, reasons } })
@@ -90,20 +106,8 @@ export function ordersRouter({ pg = null, quotes = null, tickStore = null } = {}
 
   router.get('/', validate(listOrdersQuery, 'query'), async (req, res, next) => {
     try {
-      const { accountId, symbol, status, limit, offset } = req.validatedQuery
-      const conditions = []
-      const params = []
-      for (const [column, value] of [
-        ['account_id', accountId],
-        ['symbol', symbol],
-        ['status', status],
-      ]) {
-        if (value === undefined) continue
-        params.push(value)
-        conditions.push(`${column} = $${params.length}`)
-      }
-      const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
-
+      const { limit, offset, ...filters } = req.validatedQuery
+      const { where, params } = orderFilter(filters)
       const [{ total }] = await pg.query(`SELECT count(*)::int AS total FROM orders ${where}`, params)
       const rows = await pg.query(
         `SELECT ${ORDER_COLUMNS} FROM orders ${where}
@@ -112,6 +116,23 @@ export function ordersRouter({ pg = null, quotes = null, tickStore = null } = {}
         [...params, limit, offset],
       )
       return res.json({ orders: rows.map(toApiOrder), total, limit, offset })
+    } catch (err) {
+      return next(err)
+    }
+  })
+
+  router.get('/export.csv', validate(exportOrdersQuery, 'query'), async (req, res, next) => {
+    try {
+      const { where, params } = orderFilter(req.validatedQuery)
+      const rows = await pg.query(
+        `SELECT ${ORDER_COLUMNS} FROM orders ${where} ORDER BY created_at DESC, id LIMIT ${MAX_EXPORT_ROWS + 1}`,
+        params,
+      )
+      // Refused rather than cut short: a file that silently misses orders is worse than none.
+      if (rows.length > MAX_EXPORT_ROWS) {
+        throw httpError(422, `More than ${MAX_EXPORT_ROWS} orders match: narrow the dates or filters`, { kind: 'too_many_orders' })
+      }
+      return res.type('text/csv').attachment('orders.csv').send(ordersCsv(rows.map(toApiOrder)))
     } catch (err) {
       return next(err)
     }
@@ -169,7 +190,7 @@ export function ordersRouter({ pg = null, quotes = null, tickStore = null } = {}
  * The write path, inside one transaction. Returns `{ status, body, replay? }` rather than
  * writing the response, so an idempotent replay returns exactly what the first call did.
  */
-async function submitOrder(tx, { order, idempotencyKey, requestHash, quotes }) {
+async function submitOrder(tx, { order, idempotencyKey, requestHash, quotes, limits }) {
   // Serialize every submission that shares a key. Without this two concurrent retries both
   // miss the lookup below, both insert, and one fails on the primary key with a 500.
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [idempotencyKey])
@@ -216,10 +237,21 @@ async function submitOrder(tx, { order, idempotencyKey, requestHash, quotes }) {
     }
   }
 
-  if (order.lotIds) {
-    const problem = await lotProblem(tx, order)
-    if (problem) return { status: 422, body: { error: problem, kind: 'invalid_lots' } }
+  // Refused before there is an order to record, so that a program in a loop cannot fill the
+  // order book with refusals either.
+  const tooFast = await rateProblem(tx, order.accountId, limits)
+  if (tooFast) return { status: 429, body: { error: tooFast, kind: 'order_rate_limited' } }
+
+  const twin = order.allowDuplicate ? null : await recentDuplicate(tx, { ...order, limitMicros: toMicros(order.limitPrice) })
+  if (twin) {
+    return {
+      status: 409,
+      body: { error: `${duplicateWarning(twin)}. To send it anyway, set allowDuplicate`, kind: 'possible_duplicate', duplicateOf: twin },
+    }
   }
+
+  const problem = await lotProblem(tx, order)
+  if (problem) return { status: 422, body: { error: problem, kind: 'invalid_lots' } }
 
   const assetClass = quotes.get(order.symbol)?.instrument.assetClass
   const created = await tx.one(
@@ -250,7 +282,7 @@ async function submitOrder(tx, { order, idempotencyKey, requestHash, quotes }) {
 
   const pending = await transitionOrder(tx, created, 'PENDING_RISK', { actor: 'pre-trade-risk' })
 
-  const { risk, facts } = await judgeOrder(tx, order, quotes, { haltReason: halt?.reason })
+  const { risk, facts } = await judgeOrder(tx, order, quotes, { haltReason: halt?.reason, limits })
   const accepted = risk.decision === 'ACCEPT'
   if (accepted) {
     const arrival = quoteAt(marketOf(quotes.get(order.symbol)), new Date())
@@ -282,17 +314,6 @@ async function submitOrder(tx, { order, idempotencyKey, requestHash, quotes }) {
   )
 
   return response
-}
-
-/** Why the named tax lots cannot cover the sale, or null when they can. */
-async function lotProblem(tx, { accountId, symbol, quantity, lotIds }) {
-  const lots = await tx.query(
-    `SELECT id, remaining FROM tax_lots WHERE id = ANY($1::uuid[]) AND account_id = $2 AND symbol = $3 AND remaining > 0`,
-    [lotIds, accountId, symbol],
-  )
-  if (lots.length < new Set(lotIds).size) return `Some of those lots are not open ${symbol} lots on this account`
-  const held = lots.reduce((sum, lot) => sum + Number(lot.remaining), 0)
-  return held < quantity ? `Those lots hold ${held} ${symbol}, fewer than the ${quantity} being sold` : null
 }
 
 function parseOrderId(params) {

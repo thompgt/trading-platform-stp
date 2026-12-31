@@ -1,6 +1,6 @@
 import { it, expect, beforeAll, afterAll } from 'vitest'
 import request from 'supertest'
-import { describeDb, freshDatabase, seed } from './harness.js'
+import { describeDb, freshDatabase, noOrderLimits, seed } from './harness.js'
 import { createApp } from '../../src/app.js'
 import { openDatabase, initSchema } from '../../src/db/duckdb.js'
 import { addBusinessDays, lastClosedSession } from '../../src/posttrade/calendar.js'
@@ -22,7 +22,7 @@ describeDb('order intake against Postgres', () => {
       { symbol: 'OLD', ts: addBusinessDays(lastSession, -5), open: 50, high: 50, low: 50, close: 50, volume: 1 },
     ])
     await seed(db.pg, { symbols: ['AAPL', 'MSFT', 'IBM', 'ORCL', 'UNPRICED', 'OLD'] })
-    app = createApp(duck, { pg: db.pg })
+    app = createApp(duck, { pg: db.pg, orderLimits: noOrderLimits })
   })
 
   afterAll(async () => {
@@ -30,7 +30,7 @@ describeDb('order intake against Postgres', () => {
   })
 
   const limitBuy = (overrides = {}) => ({
-    clientOrderId: `c-${++seq}`,
+    clientOrderId: `c-${++seq}`, allowDuplicate: true,
     accountId: 'PAPER-001',
     symbol: 'AAPL',
     side: 'BUY',

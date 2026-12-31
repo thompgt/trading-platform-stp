@@ -3,6 +3,7 @@ import { marketOf } from '../instruments/quotes.js'
 import { accountExposure } from '../books/exposure.js'
 import { isoDate, isStalePrice, marketDate } from '../posttrade/calendar.js'
 import { evaluatePreTrade } from './preTradeRisk.js'
+import { restrictionOn } from './restrictions.js'
 
 /**
  * Gather what the pre-trade gate needs and run it, with the account row locked: buying power is
@@ -11,10 +12,11 @@ import { evaluatePreTrade } from './preTradeRisk.js'
  * @param {object} tx
  * @param {{ accountId, symbol, side, quantity, limitPrice }} order
  * @param {Map<string, object>} quotes for the order's symbol and everything the account holds
- * @param {{ exceptOrderId?: string, haltReason?: string }} [options]
+ * @param {{ exceptOrderId?: string, haltReason?: string, limits?: { maxOrderCents: number }, orderQuantity?: number }} [options]
+ *   `orderQuantity` is the whole order's, when `order.quantity` is only its unfilled part
  * @returns {Promise<{ risk: object, facts: object }>} the decision, and the figures it rested on
  */
-export async function judgeOrder(tx, order, quotes, { exceptOrderId, haltReason } = {}) {
+export async function judgeOrder(tx, order, quotes, { exceptOrderId, haltReason, limits, orderQuantity } = {}) {
   const exposure = await accountExposure(tx, order.accountId, quotes, { exceptOrderId })
   const quote = quotes.get(order.symbol)
   const position = exposure.positionIn(order.symbol)
@@ -33,6 +35,9 @@ export async function judgeOrder(tx, order, quotes, { exceptOrderId, haltReason 
     position,
     today: marketDate(),
     haltReason,
+    restriction: await restrictionOn(tx, quote?.instrument),
+    maxOrderCents: limits?.maxOrderCents,
+    orderQuantity,
   })
   return {
     risk,
