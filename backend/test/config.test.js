@@ -28,7 +28,16 @@ describe('loadConfig', () => {
 
   it('keeps ticks in duckdb unless told otherwise, and rejects a store it does not have', () => {
     expect(load().tickStore).toBe('duckdb')
-    expect(() => load({ TICK_STORE: 'kdb' })).toThrow(/TICK_STORE must be duckdb, got "kdb"/)
+    expect(() => load({ TICK_STORE: 'kdb' })).toThrow(/TICK_STORE must be duckdb or questdb, got "kdb"/)
+  })
+
+  it('needs a QuestDB address to keep ticks there, and never repeats its password', () => {
+    const url = 'postgres://stp:secret@localhost:8812/qdb'
+    expect(load({ TICK_STORE: 'questdb', QUESTDB_URL: url })).toMatchObject({ tickStore: 'questdb', questdbUrl: url })
+    expect(() => load({ TICK_STORE: 'questdb' })).toThrow(/QUESTDB_URL must be set/)
+    for (const bad of ['http://stp:secret@localhost:9000', 'stp:secret@@//']) {
+      expect(() => load({ TICK_STORE: 'questdb', QUESTDB_URL: bad })).toThrow(/^(?!.*secret)[^]*QUESTDB_URL/)
+    }
   })
 
   it('rejects a port that is not a number, rather than listening on a random one', () => {

@@ -1,7 +1,7 @@
 # Roadmap: adding QuestDB as an optional tick store
 
 Written 2026-12-30 for KDB+/q, and changed to QuestDB on 2026-12-31 ([why](#why-questdb-and-not-kdb)).
-**Phases A to C are built; the rest is not.** This extends
+**Phases A to F are built; G, the documentation, is not finished.** This extends
 [t0-production-roadmap.md](t0-production-roadmap.md); its phases are lettered so they are not
 confused with that document's.
 
@@ -120,37 +120,56 @@ to take a VWAP from, so it is estimated as (high + low + close) / 3 of the bar e
 stored with the fill as its quote is. Fills are priced from the close, so on daily bars this figure says
 more about the day than about the execution. Any tick store must now return the VWAP columns too.
 
-### Phase D — Trial: go or stop *(S)*
+### Phase D — Trial: go or stop *(S)* — done: go
 
-- [ ] Run QuestDB in Docker and reach it with [`pg`](https://node-postgres.com), the Postgres driver the
+- [x] Run QuestDB in Docker and reach it with [`pg`](https://node-postgres.com), the Postgres driver the
       backend already uses.
-- [ ] Check that a row sent twice is stored once, that prices and quantities stay exact, that rows are
+- [x] Check that a row sent twice is stored once, that prices and quantities stay exact, that rows are
       readable soon enough after they are written, and that each fill finds the right quote.
-- [ ] Check a restart: the data is still there, and the driver connects again.
+- [x] Check a restart: the data is still there, and the driver connects again.
 
 **Go** if all of that works. **Otherwise** stop: phases A to C stand without it.
 
-### Phase E — The QuestDB store *(M)*
+Run on 2026-12-31 with a throwaway store on QuestDB 10.4.0. It passed the shared tests from phase B, and
+all 9,800 figures from 5,000 random fills and 20,000 quotes were identical to DuckDB's. After being killed
+and started again it still had its rows, and the same connection pool carried on.
 
-- [ ] Quote and fill tables, with fills stored once per execution id.
-- [ ] The same five functions as the DuckDB store, with the cost report in QuestDB's SQL.
-- [ ] The shared tests from phase B pass against it, with matching figures.
+Learned from it, for phases E and F:
+
+- **Store once:** `DEDUP SKIP KEYS` keeps the first of two rows, as DuckDB does. The key must include the time.
+- **Reading straight after writing:** 25 of 60 rows were not readable yet. Calling `wait_wal_table` before
+  each report fixed all of them.
+- **Decimals:** a value with too many decimal places is refused, not rounded. Round it before sending.
+- **Times:** send ISO text. The driver reads times back as local time, so do not return them as they are.
+- **SQL:** there is no `FILTER`; use `CASE`. `ADD COLUMN IF NOT EXISTS` fails when the column is there.
+- **A write that times out may still have been stored.** Sending it again is safe.
+- **Startup:** the health port (9003) answers some seconds before the Postgres port (8812), so a health
+  check must use the second.
+
+### Phase E — The QuestDB store *(M)* — done
+
+- [x] Quote and fill tables, with fills stored once per execution id.
+- [x] The same five functions as the DuckDB store, with the cost report in QuestDB's SQL.
+- [x] The shared tests from phase B pass against it, with matching figures.
 
 **Done when** both stores give the same report from the same fills.
 
-### Phase F — Connect it *(M)*
+### Phase F — Connect it *(M)* — done
 
-- [ ] `TICK_STORE=questdb` with its host, port, user and password, checked at startup like the rest of
-      the config.
-- [ ] Values are passed as parameters, never joined into query text.
-- [ ] Timeouts and reconnection. With QuestDB down, the cost report says it is unavailable while orders
+- [x] `TICK_STORE=questdb` with `QUESTDB_URL`, checked at startup like the rest of the config.
+- [x] Values are passed as parameters, never joined into query text.
+- [x] Timeouts and reconnection. With QuestDB down, the cost report says it is unavailable while orders
       and the readiness check carry on; the backfill catches up when it returns.
-- [ ] An optional service in `docker-compose.yml`: off by default, reachable from this machine only, with
-      telemetry off.
-- [ ] QuestDB in CI, running the shared tests.
-- [ ] Its timings appear on the Grafana chart beside DuckDB's.
+- [x] An optional service, in its own `docker-compose.questdb.yml`: off by default, reachable from this
+      machine only, with telemetry off.
+- [x] QuestDB in CI, running the shared tests.
+- [x] Its timings appear on the Grafana chart beside DuckDB's.
 
 **Done when** QuestDB can be stopped in the middle of an order and the order still settles.
+
+The tests break the connection both ways, stuck and gone, and orders still settle on events alone. Fills
+are inserted 100 rows at a time, because the first statement of 500 took over two seconds. If QuestDB's
+data is deleted while the backend runs, restart the backend: only a start copies every fill again.
 
 ### Phase G — Document it *(S)*
 
@@ -168,8 +187,8 @@ E to G happen only if it passes.
 
 | Risk | Response |
 |---|---|
-| QuestDB's Postgres support is partial | Phase D finds out before the store is written |
-| Rows are not readable the moment they are written | Phase D measures it, and whether a read can wait for them |
+| QuestDB's Postgres support is partial | Phase D found the gaps, listed there; none blocks the store |
+| Rows are not readable the moment they are written | Reports wait for them with `wait_wal_table` |
 | Two stores drift apart | One set of tests, run against both |
 | Synthetic costs are read as real | Labelled in the data, the API and the UI |
 
