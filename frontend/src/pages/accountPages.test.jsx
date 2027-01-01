@@ -86,6 +86,20 @@ describe('Dashboard', () => {
     expect(screen.getByText('AAPL')).toBeInTheDocument()
   })
 
+  it('says when a daily close could not record the day', async () => {
+    const result = { refreshed: ['AAPL'], notRefreshed: [], dataIssues: [], unreconciled: [] }
+    const skipped = (kept) => ({ ...result, snapshotsSkipped: [{ accountId: 'PAPER-001', reason: 'the account has changed since that day', kept }] })
+    backend.getDailyRuns.mockResolvedValue({ runs: [
+      { date: '2026-01-07', status: 'COMPLETED', result: skipped(true) },
+      { date: '2026-01-06', status: 'COMPLETED', result: skipped(false) },
+      { date: '2026-01-05', status: 'COMPLETED', result },
+    ] })
+    show()
+    expect(await screen.findByText(/PAPER-001 keeps its earlier snapshot: the account has changed since that day/)).toBeInTheDocument()
+    expect(screen.getByText(/PAPER-001 not recorded: the account has changed since that day/)).toBeInTheDocument()
+    expect(screen.getByText('1 symbols refreshed')).toBeInTheDocument()
+  })
+
   it('runs the daily close on request', async () => {
     backend.runDailyClose.mockResolvedValue({})
     show()

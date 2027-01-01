@@ -59,8 +59,15 @@ describe('inferPeriodsPerYear', () => {
     expect(inferPeriodsPerYear(series(20, 60 * 60 * 1000))).toBeCloseTo(252 * 6.5, 0)
   })
 
-  it('scales down for weekly bars', () => {
-    expect(inferPeriodsPerYear(series(10, 7 * 24 * 60 * 60 * 1000))).toBe(36)
+  it('counts 52 weekly bars and 12 monthly bars in a year', () => {
+    expect(inferPeriodsPerYear(series(10, 7 * 24 * 60 * 60 * 1000))).toBe(52)
+    const months = (from, count) => Array.from({ length: count }, (_, i) => ({ ts: new Date(Date.UTC(2024, from + i, 1)).toISOString() }))
+    expect(inferPeriodsPerYear(months(0, 24))).toBe(12)
+    expect(inferPeriodsPerYear(months(1, 3))).toBe(12)
+  })
+
+  it('keeps daily bars daily when a weekend is the median gap', () => {
+    expect(inferPeriodsPerYear([{ ts: '2024-01-05' }, { ts: '2024-01-08' }, { ts: '2024-01-09' }])).toBe(252)
   })
 
   it('falls back to daily for a series with no dominant bar size', () => {
@@ -132,6 +139,20 @@ describe('computePerformance', () => {
       startingCash: 100000,
     })
     expect(perf.drawdownCurve.map((d) => d.drawdown)).toEqual([0, 0, -10])
+  })
+
+  it('measures Sortino against the downside deviation from zero over every period', () => {
+    // Returns +10%, -5%, +10%, -10%: mean 1.25%, downside sqrt((0.05^2 + 0.1^2) / 4).
+    const equity = [100, 110, 104.5, 114.95, 103.455]
+    const perf = computePerformance({ equityCurve: curve(equity), startingCash: 100, periodsPerYear: 1 })
+    expect(perf.sortino).toBeCloseTo(0.0125 / Math.sqrt(0.0125 / 4), 6)
+  })
+
+  it('gives a Sortino ratio when there is a single loss, and none without a loss', () => {
+    // Returns +10%, -5%, +10%.
+    const perf = computePerformance({ equityCurve: curve([100, 110, 104.5, 114.95]), startingCash: 100, periodsPerYear: 1 })
+    expect(perf.sortino).toBeCloseTo(0.05 / Math.sqrt(0.05 ** 2 / 3), 6)
+    expect(computePerformance({ equityCurve: curve([100, 110, 121]), startingCash: 100 }).sortino).toBe(0)
   })
 
   it('derives win rate and profit factor from closed round trips only', () => {

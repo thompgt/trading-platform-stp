@@ -253,7 +253,8 @@ describeDb('account books', () => {
     await trade('BUY', 1000)
     await db.pg.query(`ALTER TABLE journal_entries DISABLE TRIGGER USER`)
     await db.pg.query(`UPDATE journal_entries SET posted_at = posted_at - interval '10 days'`)
-    await takeSnapshots(deps, inDays(-1))
+    await db.pg.query('UPDATE position_movements SET effective_on = effective_on - 10')
+    expect(await takeSnapshots(deps, inDays(-1))).toMatchObject({ skipped: [] })
     prices.AAPL = 165
     await trade('SELL', 400)
     await api('post', '/transfers').send({ direction: 'DEPOSIT', amount: 100_000, reference: 'more' }).expect(201)

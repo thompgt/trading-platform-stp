@@ -94,6 +94,38 @@ describeDb('daily close', () => {
     expect((await request(byHand).get('/api/ops/daily-runs')).body.runs).toHaveLength(1)
   })
 
+  it('keeps the snapshot of a closed day once the account trades again, and does not invent a missing one', async () => {
+    await fetchBars('AAPL', before(10))
+    await buy(100)
+    await age(20)
+    await runDailyClose(deps)
+    const stored = () => db.pg.query('SELECT as_of::text AS as_of, equity_cents, cash_cents, positions, created_at FROM portfolio_snapshots')
+    const closed = await stored()
+
+    await buy(50)
+    // Today can be the closed session itself, so date the trade to the day after it.
+    await db.pg.query(`UPDATE position_movements SET effective_on = $1::date + 1 WHERE quantity = 50`, [asOf])
+    market.AAPL.price = 170
+    const again = await runDailyClose(deps, { again: true })
+    const skipped = { accountId: ACCOUNT, reason: 'the account has changed since that day', kept: true }
+    expect(again).toMatchObject({ status: 'COMPLETED', result: { refreshed: ['AAPL', 'SPY'], snapshots: [], snapshotsSkipped: [skipped], unreconciled: [] } })
+    expect(await stored()).toEqual(closed)
+
+    await db.pg.query('DELETE FROM portfolio_snapshots')
+    const missing = await runDailyClose(deps, { again: true })
+    expect(missing).toMatchObject({ status: 'COMPLETED', result: { snapshots: [], snapshotsSkipped: [{ ...skipped, kept: false }] } })
+    expect(await stored()).toEqual([])
+  })
+
+  it('keeps the snapshot of a closed day once cash has moved', async () => {
+    await age(20)
+    await runDailyClose(deps)
+    await request(app).post(`/api/accounts/${ACCOUNT}/transfers`).send({ direction: 'DEPOSIT', amount: 500, reference: 'later' }).expect(201)
+    await db.pg.query(`UPDATE journal_entries SET posted_at = ($1::date + 1 + time '12:00') AT TIME ZONE 'America/New_York' WHERE description = 'Deposit'`, [asOf])
+    expect(await runDailyClose(deps, { again: true })).toMatchObject({ result: { snapshots: [], snapshotsSkipped: [{ kept: true }] } })
+    expect(await db.pg.one('SELECT equity_cents FROM portfolio_snapshots')).toEqual({ equity_cents: '100000000' })
+  })
+
   it('fails and tries again later when a price an account needs is missing, and gives up waiting in the end', async () => {
     market.AAPL.until = before(1) // the provider does not have the day yet
     await fetchBars('AAPL', before(10))

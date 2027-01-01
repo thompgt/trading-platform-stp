@@ -23,6 +23,7 @@ const DOWNLOADS_AT_ONCE = 4
 /**
  * Close the books on one business day: refresh prices, apply splits and dividends, mark and
  * expire contracts, settle what is due, then record what each account is worth and reconcile it.
+ * An account that has moved on since that day is not recorded, and the result says so.
  *
  * Every step can be repeated, so a run that failed half way is simply run again.
  *
@@ -55,7 +56,8 @@ export async function closeDay(deps, asOf, { acceptStale = false } = {}) {
     refreshed: refresh.refreshed,
     notRefreshed: refresh.failed.map(({ symbol, reason }) => ({ symbol, reason })),
     corporateActions, expired: expiry.expired, awaitingExpiry: expiry.waiting,
-    variation: variationCents / 100, settled: due.length, snapshots,
+    variation: variationCents / 100, settled: due.length,
+    snapshots: snapshots.taken, snapshotsSkipped: snapshots.skipped,
     unreconciled: reconciliation.filter((r) => !r.reconciled).map((r) => r.accountId),
     dataIssues: refresh.issues,
   }

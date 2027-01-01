@@ -123,6 +123,10 @@ function describe(result) {
   const parts = [`${result.refreshed.length} symbols refreshed`]
   if (result.notRefreshed.length > 0) parts.push(`${result.notRefreshed.length} not up to date`)
   if (result.dataIssues.length > 0) parts.push(`${result.dataIssues.length} data warnings`)
+  // Runs from before this was reported do not have it.
+  for (const { accountId, reason, kept } of result.snapshotsSkipped ?? []) {
+    parts.push(`${accountId} ${kept ? 'keeps its earlier snapshot' : 'not recorded'}: ${reason}`)
+  }
   if (result.unreconciled.length > 0) parts.push('books do not reconcile')
   return parts.join(', ')
 }
