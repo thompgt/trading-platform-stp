@@ -8,6 +8,8 @@
  */
 
 const TRADING_PERIODS_PER_YEAR = 252
+const DAYS_PER_YEAR = 365.25
+const DAY_MS = 24 * 60 * 60 * 1000
 const TRADING_DAY_MS = 6.5 * 60 * 60 * 1000 // a 6.5-hour US cash session
 
 /**
@@ -38,10 +40,10 @@ export function inferPeriodsPerYear(bars) {
   const nearMedian = gaps.filter((g) => g >= median * 0.5 && g <= median * 2).length
   if (nearMedian / gaps.length < 0.5) return TRADING_PERIODS_PER_YEAR
 
-  if (median >= 20 * 60 * 60 * 1000) {
-    // Daily or coarser — scale down from 252 for weekly/monthly series.
-    return Math.max(1, Math.round(TRADING_PERIODS_PER_YEAR / (median / (24 * 60 * 60 * 1000))))
-  }
+  // Weekly and monthly bars are spaced in calendar days, so they divide a calendar year: 52 and 12.
+  if (median >= 5 * DAY_MS) return Math.max(1, Math.round(DAYS_PER_YEAR / (median / DAY_MS)))
+  // Daily bars, even in a series so short that a weekend is the median gap.
+  if (median >= 20 * 60 * 60 * 1000) return TRADING_PERIODS_PER_YEAR
   return Math.round(TRADING_PERIODS_PER_YEAR * (TRADING_DAY_MS / median))
 }
 

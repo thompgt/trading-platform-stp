@@ -59,8 +59,15 @@ describe('inferPeriodsPerYear', () => {
     expect(inferPeriodsPerYear(series(20, 60 * 60 * 1000))).toBeCloseTo(252 * 6.5, 0)
   })
 
-  it('scales down for weekly bars', () => {
-    expect(inferPeriodsPerYear(series(10, 7 * 24 * 60 * 60 * 1000))).toBe(36)
+  it('counts 52 weekly bars and 12 monthly bars in a year', () => {
+    expect(inferPeriodsPerYear(series(10, 7 * 24 * 60 * 60 * 1000))).toBe(52)
+    const months = (from, count) => Array.from({ length: count }, (_, i) => ({ ts: new Date(Date.UTC(2024, from + i, 1)).toISOString() }))
+    expect(inferPeriodsPerYear(months(0, 24))).toBe(12)
+    expect(inferPeriodsPerYear(months(1, 3))).toBe(12)
+  })
+
+  it('keeps daily bars daily when a weekend is the median gap', () => {
+    expect(inferPeriodsPerYear([{ ts: '2024-01-05' }, { ts: '2024-01-08' }, { ts: '2024-01-09' }])).toBe(252)
   })
 
   it('falls back to daily for a series with no dominant bar size', () => {
