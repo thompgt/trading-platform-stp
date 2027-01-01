@@ -1240,7 +1240,10 @@ How the cost of trading is measured, and why QuestDB is an optional store for it
   `/reconciliations` do what they say. `PATCH /api/accounts/:id` chooses T+0 or T+1.
   The daily close (`POST /api/ops/daily-runs`, or automatic) refreshes prices, checks them for gaps and
   spikes, applies splits and dividends, settles expired contracts, stores a snapshot and reconciles
-  positions, lots and cash. A day on which it never ran has no snapshot.
+  positions, lots and cash. A snapshot is measured from the live books, so once an account has traded,
+  moved cash, had a split or dividend, or been priced on a later day, running the close again keeps the
+  snapshot it has. A day on which it never ran, or ran only after that, has no snapshot; the run's
+  `snapshotsSkipped` and the dashboard say so.
 - **Derivatives are simplified.** Options are priced as European with Black-Scholes, on historical
   volatility unless the contract sets one. Every contract settles in cash: there is no exercise or
   delivery. Futures, forwards and CFDs are marked once a day, and there are no margin calls. US

@@ -1,4 +1,4 @@
-import { marketDate } from '../posttrade/calendar.js'
+import { isoDate, marketDate } from '../posttrade/calendar.js'
 import { ACCOUNTS } from '../posttrade/ledger.js'
 import { accountExposure, heldSymbols } from './exposure.js'
 import { ledgerBalances } from './journal.js'
@@ -27,7 +27,7 @@ async function readAccount(pg, quotes, accountId, then) {
   return pg.transaction(async (tx) => {
     await tx.query('SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE', [accountId])
     const exposure = await accountExposure(tx, accountId, prices)
-    return then(tx, exposure, totals(await ledgerBalances(tx, accountId), exposure))
+    return then(tx, exposure, totals(await ledgerBalances(tx, accountId), exposure), prices)
   })
 }
 
@@ -44,10 +44,42 @@ const toPosition = (p) => ({
   margin: dollars(p.marginCents),
 })
 
-/** Record what every account is worth at the end of a business day. Recording it again replaces it. */
+/**
+ * Why an account's current books and prices no longer show what it was worth at the end of
+ * `asOf`, or null while they still do.
+ */
+async function movedOn(tx, accountId, asOf, positions, prices) {
+  const { changed } = await tx.one(
+    `SELECT EXISTS (SELECT 1 FROM position_movements WHERE account_id = $1 AND effective_on > $2::date)
+         OR EXISTS (SELECT 1 FROM corporate_action_applications p JOIN corporate_actions a ON a.id = p.action_id
+                     WHERE p.account_id = $1 AND a.ex_date > $2::date)
+         OR EXISTS (SELECT 1 FROM journal_entries e JOIN journal_lines l ON l.entry_id = e.id
+                     WHERE l.account_id = $1 AND e.reference_type = 'FUNDING'
+                       AND (e.posted_at AT TIME ZONE 'America/New_York')::date > $2::date) AS changed`,
+    [accountId, asOf],
+  )
+  if (changed) return 'the account has changed since that day'
+  const later = positions.map((p) => p.instrument.symbol).filter((symbol) => {
+    const pricedAt = prices.get(symbol)?.asOf
+    return pricedAt && isoDate(pricedAt) > asOf
+  })
+  return later.length > 0 ? `later prices are in for ${later.join(', ')}` : null
+}
+
+/**
+ * Record what every account is worth at the end of a business day.
+ *
+ * Only the present can be measured, so an account that has moved on since that day is skipped: a
+ * snapshot it already has is kept, and a missing one stays missing. Until then, recording it again
+ * replaces it, which lets a repeated close correct a late price.
+ *
+ * @returns {Promise<{ taken: string[], skipped: Array<{ accountId: string, reason: string, kept: boolean }> }>}
+ *   `kept` says whether the day has an earlier snapshot
+ */
 export async function takeSnapshots({ pg, quotes }, asOf) {
   const accounts = await pg.query('SELECT id FROM accounts ORDER BY id')
   const taken = []
+  const skipped = []
   for (const { id } of accounts) {
     const opened = await pg.one(
       `SELECT (min(e.posted_at) AT TIME ZONE 'America/New_York')::date::text AS day
@@ -55,8 +87,13 @@ export async function takeSnapshots({ pg, quotes }, asOf) {
       [id],
     )
     if (!opened?.day || opened.day > asOf) continue // it did not exist yet on that day
-    await readAccount(pg, quotes, id, (tx, exposure, t) =>
-      tx.query(
+    const skip = await readAccount(pg, quotes, id, async (tx, exposure, t, prices) => {
+      const reason = await movedOn(tx, id, asOf, exposure.positions, prices)
+      if (reason) {
+        const earlier = await tx.one('SELECT 1 AS found FROM portfolio_snapshots WHERE account_id = $1 AND as_of = $2', [id, asOf])
+        return { accountId: id, reason, kept: Boolean(earlier) }
+      }
+      await tx.query(
         `INSERT INTO portfolio_snapshots (account_id, as_of, equity_cents, cash_cents, net_deposits_cents, realised_cents,
                                           dividends_cents, fees_cents, unrealised_cents, positions)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -68,11 +105,13 @@ export async function takeSnapshots({ pg, quotes }, asOf) {
           id, asOf, t.equityCents, t.cashCents, t.netDepositsCents, t.realisedCents, t.dividendsCents, t.feesCents, t.unrealisedCents,
           JSON.stringify(exposure.positions.map(toPosition)),
         ],
-      ),
-    )
-    taken.push(id)
+      )
+      return null
+    })
+    if (skip) skipped.push(skip)
+    else taken.push(id)
   }
-  return taken
+  return { taken, skipped }
 }
 
 export async function listSnapshots(pg, accountId) {
