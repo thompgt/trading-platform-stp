@@ -57,6 +57,15 @@ function stdev(values) {
   return Math.sqrt(variance)
 }
 
+/**
+ * How far returns fall below zero: the root mean square of the losses over every period, so a
+ * period without a loss counts as zero rather than being left out.
+ */
+function downsideDeviation(returns) {
+  if (returns.length === 0) return 0
+  return Math.sqrt(returns.reduce((sum, r) => sum + Math.min(r, 0) ** 2, 0) / returns.length)
+}
+
 /** Period-over-period returns of the equity curve, skipping any non-positive equity. */
 function periodReturns(equityCurve) {
   const returns = []
@@ -160,7 +169,7 @@ export function computePerformance({
   const returns = periodReturns(equityCurve)
   const avgReturn = mean(returns)
   const volatility = stdev(returns)
-  const downside = stdev(returns.filter((r) => r < 0))
+  const downside = downsideDeviation(returns)
   const annualFactor = Math.sqrt(periodsPerYear)
 
   // Risk-free rate is taken as zero — this is a paper-trading sandbox, not a

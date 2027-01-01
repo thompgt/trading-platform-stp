@@ -134,6 +134,20 @@ describe('computePerformance', () => {
     expect(perf.drawdownCurve.map((d) => d.drawdown)).toEqual([0, 0, -10])
   })
 
+  it('measures Sortino against the downside deviation from zero over every period', () => {
+    // Returns +10%, -5%, +10%, -10%: mean 1.25%, downside sqrt((0.05^2 + 0.1^2) / 4).
+    const equity = [100, 110, 104.5, 114.95, 103.455]
+    const perf = computePerformance({ equityCurve: curve(equity), startingCash: 100, periodsPerYear: 1 })
+    expect(perf.sortino).toBeCloseTo(0.0125 / Math.sqrt(0.0125 / 4), 6)
+  })
+
+  it('gives a Sortino ratio when there is a single loss, and none without a loss', () => {
+    // Returns +10%, -5%, +10%.
+    const perf = computePerformance({ equityCurve: curve([100, 110, 104.5, 114.95]), startingCash: 100, periodsPerYear: 1 })
+    expect(perf.sortino).toBeCloseTo(0.05 / Math.sqrt(0.05 ** 2 / 3), 6)
+    expect(computePerformance({ equityCurve: curve([100, 110, 121]), startingCash: 100 }).sortino).toBe(0)
+  })
+
   it('derives win rate and profit factor from closed round trips only', () => {
     const perf = computePerformance({
       equityCurve: curve([100000, 101000, 100500]),
