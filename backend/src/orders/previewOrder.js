@@ -1,7 +1,7 @@
 import { httpError } from '../middleware/errors.js'
 import { marketOf } from '../instruments/quotes.js'
 import { worstPrice } from '../execution/quoteModel.js'
-import { isMarketable } from '../pipeline/executeOrder.js'
+import { isMarketable } from '../pipeline/executionRules.js'
 import { isMarketOpen, nextSessionOpen } from '../posttrade/calendar.js'
 import { fromCents, valueCents } from '../posttrade/money.js'
 import { duplicateWarning, lotProblem, rateProblem, recentDuplicate } from './intake.js'

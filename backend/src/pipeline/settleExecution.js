@@ -7,12 +7,15 @@ import { planTrade } from '../books/booking.js'
 import { ledgerBalances, postEntry } from '../books/journal.js'
 import { closeLot, getPosition, openLot, openLots, recordMovement, savePosition } from '../books/positions.js'
 import { findInstruments } from '../instruments/quotes.js'
-import { isDerivative, isMargined } from '../instruments/instrument.js'
+import { isMargined } from '../instruments/instrument.js'
 import { transitionOrder } from '../orders/stateMachine.js'
 import { ORDER_COLUMNS, fromMicros } from '../orders/orderShape.js'
-import { addBusinessDays, isoDate, marketDate, tradeDateOf } from '../posttrade/calendar.js'
+import { marketDate } from '../posttrade/calendar.js'
 import { ACCOUNTS } from '../posttrade/ledger.js'
 import { insertBreak } from '../stores/breakStore.js'
+import {
+  bookingAmounts, cashShortfall, deliveryShortfall, exchangeAmounts, netCashOf, nextSettlementStep, orderProgress, settlementDates,
+} from './settlementRules.js'
 
 /** Who reports a break the pipeline finds, so any human officer may decide it. */
 export const SETTLEMENT_ACTOR = 'settlement-engine'
@@ -57,8 +60,8 @@ export async function settleExecution({ pg, now = () => new Date() }, executionI
       `SELECT status, booked, net_cash_cents, trade_date::text AS trade_date, settle_on::text AS settle_on FROM settlements WHERE execution_id = $1`,
       [executionId],
     )
-    if (previous?.status === 'SETTLED' || (previous?.status === 'FAILED' && !retry)) return { status: 'SKIPPED' }
-    if (previous?.status === 'PENDING' && previous.settle_on > marketDate(now())) return { status: 'SKIPPED' }
+    const step = nextSettlementStep(previous, { today: marketDate(now()), retry })
+    if (step === 'SKIP') return { status: 'SKIPPED' }
 
     const context = {
       execution,
@@ -69,7 +72,7 @@ export async function settleExecution({ pg, now = () => new Date() }, executionI
         quantity: Number(execution.quantity), price: fromMicros(execution.price),
       },
     }
-    const result = previous?.booked ? await exchangeCash(tx, context) : await bookTrade(tx, account, context)
+    const result = step === 'EXCHANGE_CASH' ? await exchangeCash(tx, context) : await bookTrade(tx, account, context)
     await advanceOrder(tx, order)
     return result
   })
@@ -91,15 +94,12 @@ async function bookTrade(tx, account, context) {
   if (!instrument) throw new Error(`${symbol} is not in the instrument master`)
   if (instrument.status === 'EXPIRED') throw httpError(409, `${symbol} has expired, so this fill can no longer settle`, { kind: 'expired' })
   const position = await getPosition(tx, accountId, symbol)
-  const tradeDate = tradeDateOf(execution.executed_at)
-  const sameDay = account.settlement_days === 0 || isMargined(instrument)
-  const settleOn = sameDay ? tradeDate : isoDate(addBusinessDays(tradeDate, account.settlement_days))
+  const { tradeDate, sameDay, settleOn } = settlementDates({
+    executedAt: execution.executed_at, settlementDays: account.settlement_days, instrument,
+  })
 
-  if (side === 'SELL' && !isDerivative(instrument) && position.quantity < quantity) {
-    return fail(tx, context, { tradeDate, settleOn, netCashCents: 0, booked: false }, {
-      breakType: 'SETTLEMENT_FAIL_INSUFFICIENT_SECURITIES', heldQuantity: position.quantity,
-    })
-  }
+  const undeliverable = deliveryShortfall({ side, instrument, quantity, heldQuantity: position.quantity })
+  if (undeliverable) return fail(tx, context, { tradeDate, settleOn, netCashCents: 0, booked: false }, undeliverable)
 
   const regulatoryCents = Number(execution.regulatory_cents)
   const plan = planTrade({
@@ -107,21 +107,15 @@ async function bookTrade(tx, account, context) {
     fees: { regulatoryCents, commissionCents: Number(execution.fee_cents) - regulatoryCents },
     lots: isMargined(instrument) ? [] : await openLots(tx, accountId, symbol, execution.lot_ids),
   })
-  // Stated positive the usual way round for the side, as in the settlements table.
-  const netCashCents = side === 'BUY' && !isMargined(instrument) ? -plan.cashCents : plan.cashCents
-  if (sameDay && !isMargined(instrument) && plan.cashCents < 0) {
-    const shortfall = await cashShortfall(tx, accountId, -plan.cashCents)
+  const netCashCents = netCashOf({ side, instrument, cashCents: plan.cashCents })
+  if (sameDay && !isMargined(instrument)) {
+    const shortfall = cashShortfall(plan.cashCents, await settledCash(tx, accountId))
     if (shortfall) return fail(tx, context, { tradeDate, settleOn, netCashCents, booked: false }, shortfall)
   }
 
-  const amounts = { ...plan.amounts }
-  if (!sameDay) {
-    const owed = plan.cashCents < 0 ? ACCOUNTS.CASH_PAYABLE : ACCOUNTS.CASH_RECEIVABLE
-    amounts[owed] = plan.cashCents
-    delete amounts[ACCOUNTS.CASH]
-  }
   const entry = await postEntry(tx, {
-    accountId, type: 'TRADE', reference: executionId, description: `${side} ${quantity} ${symbol} @ ${price}`, amounts,
+    accountId, type: 'TRADE', reference: executionId, description: `${side} ${quantity} ${symbol} @ ${price}`,
+    amounts: bookingAmounts(plan, { sameDay }),
   })
   for (const closure of plan.closures) await closeLot(tx, closure, { executionId, reason: 'TRADE', closedOn: tradeDate })
   if (plan.newLot) await openLot(tx, { accountId, symbol, executionId, openedOn: tradeDate, ...plan.newLot })
@@ -149,16 +143,11 @@ async function exchangeCash(tx, context) {
   const netCashCents = Number(previous.net_cash_cents)
   const cashCents = side === 'BUY' ? -netCashCents : netCashCents
   const booking = { booked: true, tradeDate: previous.trade_date, settleOn: previous.settle_on, netCashCents }
-  if (cashCents < 0) {
-    const shortfall = await cashShortfall(tx, accountId, -cashCents)
-    if (shortfall) return fail(tx, context, booking, shortfall)
-  }
+  const shortfall = cashShortfall(cashCents, await settledCash(tx, accountId))
+  if (shortfall) return fail(tx, context, booking, shortfall)
   const entry = await postEntry(tx, {
     accountId, type: 'SETTLEMENT', reference: executionId, description: `Settle ${side} ${fill.quantity} ${fill.symbol}`,
-    amounts: {
-      [ACCOUNTS.CASH]: cashCents,
-      [cashCents < 0 ? ACCOUNTS.CASH_PAYABLE : ACCOUNTS.CASH_RECEIVABLE]: -cashCents,
-    },
+    amounts: exchangeAmounts(cashCents),
   })
   await saveSettlement(tx, fill, { status: 'SETTLED', ...booking, entryId: entry.id })
   await resolveBreak(tx, executionId)
@@ -168,12 +157,7 @@ async function exchangeCash(tx, context) {
   return { status: 'SETTLED' }
 }
 
-async function cashShortfall(tx, accountId, requiredCashCents) {
-  const availableCashCents = (await ledgerBalances(tx, accountId))[ACCOUNTS.CASH]
-  return availableCashCents < requiredCashCents
-    ? { breakType: 'SETTLEMENT_FAIL_INSUFFICIENT_FUNDS', requiredCashCents, availableCashCents }
-    : null
-}
+const settledCash = async (tx, accountId) => (await ledgerBalances(tx, accountId))[ACCOUNTS.CASH]
 
 async function fail(tx, { fill, previous }, settlement, shortfall) {
   await saveSettlement(tx, fill, { status: 'FAILED', ...settlement })
@@ -209,7 +193,6 @@ function saveSettlement(tx, { executionId, orderId, accountId }, { status, booke
   )
 }
 
-/** FILLED → ALLOCATED once every fill is allocated, → SETTLED once every fill has settled. */
 async function advanceOrder(tx, order) {
   const counts = await tx.one(
     `SELECT count(*)::int AS fills, count(s.execution_id)::int AS attempted,
@@ -219,10 +202,7 @@ async function advanceOrder(tx, order) {
     [order.id],
   )
   let current = order
-  if (current.status === 'FILLED' && counts.attempted === counts.fills) {
-    current = await transitionOrder(tx, current, 'ALLOCATED', { actor: SETTLEMENT_ACTOR })
-  }
-  if (current.status === 'ALLOCATED' && counts.settled === counts.fills) {
-    await transitionOrder(tx, current, 'SETTLED', { actor: SETTLEMENT_ACTOR })
+  for (const status of orderProgress(order.status, counts)) {
+    current = await transitionOrder(tx, current, status, { actor: SETTLEMENT_ACTOR })
   }
 }

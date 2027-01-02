@@ -6,21 +6,16 @@ import { TOPICS } from '../events/topics.js'
 import { seededRandom } from '../lib/seededRandom.js'
 import { transitionOrder } from '../orders/stateMachine.js'
 import { ORDER_COLUMNS, toApiOrder, toMicros } from '../orders/orderShape.js'
-import { isMarketOpen, isStalePrice, marketDate } from '../posttrade/calendar.js'
+import { isMarketOpen } from '../posttrade/calendar.js'
 import { fillFees } from '../posttrade/fees.js'
 import { valueCents } from '../posttrade/money.js'
+import { availableVolume, mayTrade, remainderCancelled, tradableQuantity } from './executionRules.js'
 
 const ACTOR = 'venue-sim'
 const OPEN = ['WORKING', 'PARTIALLY_FILLED']
 
 /** The most of a bar's volume that fills may take between them: more would move a real market. */
 export const DEFAULT_PARTICIPATION = 0.1
-
-/** Whether a limit order would trade at the current price. Market orders always would. */
-export function isMarketable({ side, limitPrice }, marketPrice) {
-  if (limitPrice == null) return true
-  return side === 'BUY' ? marketPrice <= limitPrice : marketPrice >= limitPrice
-}
 
 /**
  * Work one open order at the simulated venue: fill as much as the market bar's volume allows,
@@ -58,29 +53,22 @@ export async function executeOrder(
     const row = await tx.one(`SELECT ${ORDER_COLUMNS} FROM orders WHERE id = $1 FOR UPDATE`, [orderId])
     if (!OPEN.includes(row?.status)) return none('skipped')
     const order = toApiOrder(row)
-    const end = async (from, status, outcome, reason) => {
-      await transitionOrder(tx, from, status, { actor: ACTOR, payload: { reason } })
-      return outcome
+    const end = (from, status, reason) => transitionOrder(tx, from, status, { actor: ACTOR, payload: { reason } })
+    /** Carry out a decision not to trade now. */
+    const stop = async ({ action, reason }) => {
+      if (action === 'REST') return none('resting')
+      const [status, outcome] = action === 'EXPIRE' ? ['EXPIRED', 'expired'] : ['CANCELLED', 'cancelled']
+      await end(row, status, reason)
+      return none(outcome)
     }
 
-    const contractOver = quote?.instrument.expiresOn && quote.instrument.expiresOn < marketDate(now())
-    if (contractOver || (row.expires_at && row.expires_at <= now())) {
-      return none(await end(row, 'EXPIRED', 'expired', contractOver ? 'The contract has expired' : 'DAY order not filled by the close'))
-    }
-    const immediate = ['IOC', 'FOK'].includes(order.timeInForce)
-    const wait = async (reason) => none(immediate ? await end(row, 'CANCELLED', 'cancelled', reason) : 'resting')
-    if (quote?.price == null) return none('resting')
-    if (!isOpen(now(), quote.instrument.assetClass)) return wait(`The market is closed, so an ${order.timeInForce} order cannot trade`)
-    if (quote.asOf && isStalePrice(quote.asOf, now())) return wait('The latest price is too old to trade on')
-    if (!isMarketable(order, quote.price)) return wait(`${order.timeInForce} order not marketable`)
-
-    const wanted = order.quantity - order.filledQuantity
+    const permission = mayTrade(order, quote, { now: now(), isOpen })
+    if (permission.action !== 'TRADE') return stop(permission)
     const available = await liquidity(tx, symbol, quote, participation)
-    if (available === 0 || (order.timeInForce === 'FOK' && available < wanted)) {
-      return wait(`Only ${available} available in the market`)
-    }
+    const size = tradableQuantity(order, available)
+    if (size.action !== 'TRADE') return stop(size)
 
-    const quantity = Math.min(wanted, available)
+    const { quantity } = size
     const slices = generateExecutionSchedule({ ...order, quantity })
     // A later pass over the same order draws different venues from the first.
     const random = seededRandom(order.filledQuantity === 0 ? order.id : `${order.id}:${order.filledQuantity}`)
@@ -131,9 +119,8 @@ export async function executeOrder(
         payload: { fill: { ...fill, feeCents: fees.totalCents } },
       })
     }
-    if (filled < order.quantity && immediate) {
-      await end(current, 'CANCELLED', 'cancelled', `${order.timeInForce} remainder: only ${available} available in the market`)
-    }
+    const cancelled = remainderCancelled(order, filled, available)
+    if (cancelled) await end(current, 'CANCELLED', cancelled)
     return { outcome: filled === order.quantity ? 'filled' : 'partial', executionIds: fills.map((f) => f.id) }
   })
 }
@@ -148,5 +135,5 @@ async function liquidity(tx, symbol, { volume, barTs }, participation) {
        FROM executions e JOIN orders o ON o.id = e.order_id WHERE o.symbol = $1 AND e.bar_ts = $2`,
     [symbol, barTs],
   )
-  return Math.max(0, Math.floor(volume * participation) - Number(used))
+  return availableVolume({ volume, participation, used: Number(used) })
 }
