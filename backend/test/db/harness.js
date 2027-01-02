@@ -3,8 +3,8 @@
  *
  * The order domain's SQL can only be checked against a real database: a mocked client will
  * happily accept a column that does not exist. These suites run when `TEST_DATABASE_URL`
- * points at a Postgres the tests may create databases on, and are skipped otherwise — CI runs
- * only the tick store's, so the rest are a local gate (`npm run test:db`, see the README).
+ * points at a Postgres on this machine the tests may create databases on, which `npm run test:db`
+ * arranges, and are skipped otherwise. CI runs unit tests only, so these are a local gate.
  *
  * Each suite gets a throwaway database, migrated from scratch, and drops it afterwards, so
  * suites never see each other's rows and a failed run leaves nothing behind but that database.
@@ -12,13 +12,14 @@
 import { describe } from 'vitest'
 import { randomBytes } from 'node:crypto'
 import pg from 'pg'
+import { localDatabaseUrl } from '../setup/localDatabase.js'
 import { createPostgres } from '../../src/db/postgres.js'
 import { migrate } from '../../src/db/migrate.js'
 import { fundNewAccounts } from '../../src/books/funding.js'
 import { findInstruments } from '../../src/instruments/quotes.js'
 import { registerInstrument } from '../../src/instruments/store.js'
 
-const ADMIN_URL = process.env.TEST_DATABASE_URL
+const ADMIN_URL = localDatabaseUrl('TEST_DATABASE_URL')
 
 /** `describe` when a test database is configured, `describe.skip` otherwise. */
 export const describeDb = ADMIN_URL ? describe : describe.skip

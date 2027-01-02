@@ -1,14 +1,15 @@
 /**
- * Real QuestDB for the tick store tests. They run when `TEST_QUESTDB_URL` points at a server they may
- * create tables on, as they do in CI, and are skipped otherwise.
+ * Real QuestDB for the tick store tests. They run when `TEST_QUESTDB_URL` points at a server on this
+ * machine they may create tables on, which `npm run test:db` arranges, and are skipped otherwise.
  */
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 import pg from 'pg'
+import { localDatabaseUrl } from '../setup/localDatabase.js'
 import { describe } from 'vitest'
 import { createQuestdbTickStore } from '../../src/ticks/questdbTickStore.js'
 
-export const QUESTDB_URL = process.env.TEST_QUESTDB_URL
+export const QUESTDB_URL = localDatabaseUrl('TEST_QUESTDB_URL')
 export const describeQuestdb = QUESTDB_URL ? describe : describe.skip
 
 /** A name for tables of a test's own. */

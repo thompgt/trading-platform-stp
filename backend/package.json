@@ -8,7 +8,7 @@
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
     "test": "vitest run",
-    "test:db": "vitest run test/db",
+    "test:db": "node scripts/testDb.js",
     "archive": "node src/archive/cli.js",
     "backup": "node src/backup/cli.js backup",
     "restore": "node src/backup/cli.js restore",

@@ -162,7 +162,7 @@ Learned from it, for phases E and F:
       and the readiness check carry on; the backfill catches up when it returns.
 - [x] An optional service, in its own `docker-compose.questdb.yml`: off by default, reachable from this
       machine only, with telemetry off.
-- [x] QuestDB in CI, running the shared tests.
+- [x] QuestDB in the local database tests (`npm run test:db`), running the shared tests. CI runs unit tests only.
 - [x] Its timings appear on the Grafana chart beside DuckDB's.
 
 **Done when** QuestDB can be stopped in the middle of an order and the order still settles.

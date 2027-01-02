@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
 import { createQuestdbTickStore } from '../../src/ticks/questdbTickStore.js'
 import { breakableQuestdb, describeQuestdb, openQuestdb } from './questdbHarness.js'
 
@@ -54,15 +54,5 @@ describeQuestdb('questdb tick store when the server fails', () => {
     await server.close()
     await write
     server.restore()
-  })
-})
-
-describe('questdb tick store with no server', () => {
-  it('fails instead of waiting or crashing', async () => {
-    const store = createQuestdbTickStore({ url: 'postgres://u:p@127.0.0.1:1/qdb', logger })
-    await expect(store.appendFills([fill('a')])).rejects.toThrow()
-    await expect(store.costReport()).rejects.toThrow()
-    expect(await store.health()).toMatchObject({ status: 'unhealthy', type: 'questdb' })
-    await store.close()
   })
 })

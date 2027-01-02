@@ -399,6 +399,7 @@ trading-platform-stp/
 │     ├─ books/                   lots, booking, funding, corporate actions, returns, gains, reconcile
 │     ├─ daily/dailyRun.js        the daily close and its scheduler
 │     ├─ pipeline/                stpPipeline.js (events + sweep) · executeOrder.js · settleExecution.js
+│     │                           executionRules.js · settlementRules.js (the decisions, with no database)
 │     ├─ execution/               venue simulator · synthetic quotes · impact model · order slicing
 │     ├─ ticks/                   tick store (DuckDB or QuestDB) · writer that copies fills into it
 │     ├─ stores/                  breaks and settlement runs: Postgres, or memory without it
@@ -643,9 +644,9 @@ curl -X POST http://localhost:4000/api/data/fetch \
 | `STP_API_KEY` | `pipelines/.env` | — | The backend's `API_KEY`; required by the Dagster project |
 | `STP_API_URL` | `pipelines/.env` | port 4000 on this machine | Backend the Dagster project calls |
 | `DAGSTER_PORT` | `pipelines/.env` | `3005` | Port of the Dagster UI |
-| `TEST_DATABASE_URL` | shell | — | Postgres the `npm run test:db` suites may create throwaway databases on |
+| `TEST_DATABASE_URL` | shell | — | Postgres on this machine for `npm run test:db` to use instead of starting its own |
 | `TEST_PG_CONTAINER` | shell | — | Container behind `TEST_DATABASE_URL`; the backup test is skipped when unset |
-| `TEST_QUESTDB_URL` | shell | — | QuestDB the tick store tests may create tables on; skipped when unset |
+| `TEST_QUESTDB_URL` | shell | — | QuestDB on this machine for `npm run test:db`, when `TEST_DATABASE_URL` is set too; its tests are skipped without it |
 | `VITE_API_BASE_URL` | `frontend/.env` | `http://localhost:4000/api` | API base the SPA calls |
 | `VITE_API_KEY` | `frontend/.env` | — | Must match the backend's `API_KEY` |
 
@@ -1033,40 +1034,36 @@ cd frontend && npm run lint
 cd pipelines && uv run ruff check && uv run pytest
 ```
 
-The SQL in the order domain can only be checked against a real database, so those suites live
-in `backend/test/db/`, run against a throwaway Postgres, and are **skipped unless
-`TEST_DATABASE_URL` is set**. CI runs only the tick store, order safety, order
-history and backup ones, so run them locally before merging a change to SQL, orders or the ledger:
+The rules for orders, settlement and the ledger are plain functions with unit tests
+(`orders/preTradeRisk.js`, `pipeline/executionRules.js`, `pipeline/settlementRules.js`,
+`books/booking.js`), so they are checked on every pull request. The SQL around them can only be checked against a real
+database. Those suites run **locally, never in CI**, with one command that needs Docker; run it before
+merging a change to SQL, orders or the ledger:
 
 ```bash
-docker run -d --name stp-pg-test -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine
-cd backend && TEST_PG_CONTAINER=stp-pg-test \
-  TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres npm run test:db
+cd backend && npm run test:db                     # everything; takes about five minutes
+cd backend && npm run test:db -- test/db/outbox   # or some of it
 ```
 
-The QuestDB tick store is tested against a real server in the same way, in CI too. Its own health port is no
-guide to when it is ready, so wait for port 8812:
-
-```bash
-docker run -d --name stp-questdb-test -p 127.0.0.1:58812:8812 -e QDB_PG_USER=stp -e QDB_PG_PASSWORD=test \
-  -e QDB_TELEMETRY_ENABLED=false questdb/questdb:10.4.0
-cd backend && TEST_QUESTDB_URL=postgres://stp:test@127.0.0.1:58812/qdb npx vitest run test/ticks
-```
+It starts a Postgres and a QuestDB of its own on free local ports, runs every suite in
+`backend/test/db/` and the QuestDB ones in `backend/test/ticks/`, and removes those two containers
+again, whether the tests pass or not. To use a Postgres you already run, set `TEST_DATABASE_URL`
+(and `TEST_PG_CONTAINER` for the backup test, `TEST_QUESTDB_URL` for QuestDB). The tests create and drop databases, so
+a URL for any other machine is refused.
 
 The Kafka bus has a test against a real broker, skipped unless `TEST_KAFKA_BROKERS` is set. It uses
 its own topics and deletes them afterwards:
 
 ```bash
-cd backend && TEST_KAFKA_BROKERS=localhost:19092 npx vitest run test/events/kafkaEventBus.broker.test.js
+cd backend && TEST_KAFKA_BROKERS=localhost:19092 npx vitest run --config vitest.db.config.js test/events/kafkaEventBus.broker.test.js
 ```
 
 ### CI
 
-`.github/workflows/ci.yml` runs on every pull request, in four parallel jobs.
+`.github/workflows/ci.yml` runs on every pull request, in three parallel jobs, and runs **unit tests and
+lint only**: no job starts or contacts a database or any other service.
 **Backend** and **frontend** run lint (oxlint) and unit tests on Node 22; **pipelines** runs ruff and
-pytest on Python 3.12; **tick store** runs its tests on DuckDB and on real QuestDB and Postgres containers, and
-with the same Postgres tests order limits, the order history and a backup and restore.
-The backend unit tests need no
+pytest on Python 3.12. The backend unit tests need no
 `GROQ_API_KEY` and no network — Groq is mocked and DuckDB runs in-memory — so a test that
 reaches for a real key or a real upstream fails the build rather than passing quietly. That is
 enforced, not just intended: both suites load a setup file
